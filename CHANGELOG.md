@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-06
+### Added
+- **Full Devin API v3 & v1 Endpoint Parity (222 v3 paths / 331 operations, 14 v1 paths / 22 operations)**:
+  - **Automations (`devin automations`)**: `list`, `get`, `create`, `update`, `delete`, `schemas`, `templates` (`/v3/organizations/{org_id}/automations*`).
+  - **Oncall (`devin oncall`)**: `list`, `get`, `create`, `update`, `delete`, `schemas` (`/v3/organizations/{org_id}/oncall/*`).
+  - **Metrics (`devin metrics`)**: `dau`, `wau`, `mau`, `active-users`, `prs`, `searches`, `sessions`, `sessions-by-category`, `usage` (org and enterprise scopes).
+  - **Consumption & ACU Limits (`devin consumption`)**: `cycles`, `daily`, `acu-limits`, `set-acu-limit`, `delete-acu-limit` plus org/session/user/service-user consumption APIs.
+  - **Managed Plugins & Skills (`devin plugins`)**: `bundles`, `skills`, `get-skill`, `put-skill`, `delete-skill`, `upload` (`/v3beta1/**/managed-plugins/*`, `/v3beta1/**/plugins/uploads`).
+  - **Security Profiles (`devin security-profiles`)**: `list`, `get`, `settings` + create/update/delete profile & settings APIs (`/v3beta1/**/security-profile*`).
+  - **Review Settings & Billing (`devin review-settings`, `devin enterprise review-billing`)**: default reviewer triggers, trigger scopes, and repository billing rules.
+  - **AI Gateway (`devin ai-gateway`)**: `metrics`, `models` (`/v3beta1/ai-gateway/*`).
+  - **Organization Settings (`devin org-settings`)**: `get-default-platform`, `set-default-platform`.
+  - **Enterprise Management (`devin enterprise`)**: Added `roles`, `users` (incl. `billing-orgs` & org membership), `idp-groups`, `org-groups`, `hypervisors`, `usage-policies` (budgets, tiers, limit-increase requests), `devin-connect` gateways, `orgs` CRUD, and enterprise session endpoints (`list_enterprise_sessions`, `send_enterprise_message`, etc.).
+  - **Session Lifecycle**: Added `sessions sleep`, `sessions unarchive`, `sessions terminate --archive`, and `--memory-enabled/--no-memory-enabled` on `sessions create`.
+  - **v1 Legacy Parity**: Added `v1` `get_session_attachments` and `get_enterprise_consumption`; enabled `sessions attachments` on v1 profiles.
+- **Custom Enterprise Domain Support**: Full support for dedicated Devin Enterprise domains (e.g., `https://api.<company>.devinenterprise.com/v3` or custom `/api/v3` prefixes) across `configure`, `/v3/*`, and `/v3beta1/*` routing.
+
+### Changed / Deprecated
+- **Promoted `v3beta1` -> `v3` Endpoints**: Migrated `repositories`, `snapshot-setup` (`blueprints` / `builds`), `code-scans`, and `usage-policies` from `v3beta1` to stable `/v3/` paths matching the Devin v3 OpenAPI specification.
+- **Official Deprecation Notices**: Marked `schedules` (superseded by `automations`) and `playbooks` (superseded by `plugins` / Skills) as `[Deprecated]` in CLI help while retaining backward compatibility for existing accounts.
+- **Error Formatting**: Enhanced `client.py` to parse RFC 9457 `ProblemDetail` fields (`title`, `detail`, `error_code`, `errors`) and properly detect `/enterprise/` paths in missing-org hints.
+
+### Fixed
+- **v3 Session Status & Polling Loops**: Fixed `sessions get`, `sessions list`, `sessions wait`, `sessions create --wait`, `sessions watch`, `status`, `list-sessions`, and `chain` to read v3 `status` and `status_detail` (`exit`, `error`, `suspended`, `running`/`finished`, `waiting_for_user`, `waiting_for_approval`) instead of only v1 `status_enum`.
+- **Corrected Endpoint Paths, Methods & Payloads**:
+  - `sessions.terminate_session`: switched from `POST .../terminate` to `DELETE /v3/organizations/{org_id}/sessions/{devin_id}` and aligned list/message pagination to `first`/`after`.
+  - `secrets.create_secret`: aligned v3 (`type`, `key`, `value`, `is_sensitive`, `note`) and v1 (`type`, `key`, `value`, `sensitive`, `note`, `scope`) payloads; added `--type`, `--is-sensitive`, `--note` flags to `secrets create`.
+  - `schedules`: added missing `.patch()` to `BaseClient`/`ClientProxy`, fixed `list_schedules` (`limit`/`offset`), and added `get`/`update`/`delete` CLI commands.
+  - `knowledge` & `playbooks`: preserved omitted fields from `GET` when performing fallback `PUT` updates.
+  - `audit-logs`, `guardrails`, `tags`, `members.get_self`, `service-users`, `pr-reviews`, `repositories`, `code-scans`, `consumption.get_acu_limits`: corrected paths, HTTP methods, and query/body schemas.
+  - `v1/attachments` & `v3/attachments`: fixed v1 `download_attachment` path (`attachments/{uuid}/{name}`) and URL-encoded attachment filenames.
+- **CLI Sequencing & Isolation Bugs**:
+  - Fixed global `--json` environment variable leakage across in-process invocations (`_JSON_SET_BY_CLI` and `_emit_output`).
+  - Fixed `_extract_cli_arg` short-flag collisions (`-t`, `-o`, `-b`, `-c`, `-p`) so subcommand flags no longer overwrite global `--token`, `--org`, `--base-url`, `--config-file`, or `--profile`.
+  - Fixed `Config.active_profile` setter to load disk config before accessing `self._data`.
+  - Fixed `V3Client`/`V1Client` URL version mismatch when switching `--api-version` without overriding `--base-url`.
+
 ## [1.5.1] - 2026-09-04
 ### Fixed
 - **Thread Context Propagation for Concurrent Commands (`repos status`, `sessions cost`)**:

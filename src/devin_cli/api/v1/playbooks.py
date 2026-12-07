@@ -1,4 +1,3 @@
-from typing import List, Optional
 from devin_cli.api.client import client
 
 def list_playbooks():

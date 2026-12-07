@@ -1,4 +1,3 @@
-from typing import List, Optional
 from devin_cli.api.client import client
 
 def list_knowledge():
@@ -10,6 +9,7 @@ def create_knowledge(
     trigger_description: str = None,
     parent_folder_id: str = None,
     pinned_repo: str = None,
+    macro: str = None,
     title: str = None, # v3 fallback
     trigger: str = None, # v3 fallback
     **kwargs
@@ -23,6 +23,8 @@ def create_knowledge(
         data["parent_folder_id"] = parent_folder_id
     if pinned_repo:
         data["pinned_repo"] = pinned_repo
+    if macro:
+        data["macro"] = macro
         
     return client.post("knowledge", json=data)
 
@@ -31,6 +33,9 @@ def update_knowledge(
     name: str = None,
     body: str = None,
     trigger_description: str = None,
+    parent_folder_id: str = None,
+    pinned_repo: str = None,
+    macro: str = None,
     title: str = None, # v3 fallback
     trigger: str = None, # v3 fallback
     **kwargs
@@ -42,6 +47,12 @@ def update_knowledge(
         data["body"] = body
     if trigger_description or trigger:
         data["trigger_description"] = trigger_description or trigger
+    if parent_folder_id:
+        data["parent_folder_id"] = parent_folder_id
+    if pinned_repo:
+        data["pinned_repo"] = pinned_repo
+    if macro:
+        data["macro"] = macro
         
     return client.put(f"knowledge/{knowledge_id}", json=data)
 

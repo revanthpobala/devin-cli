@@ -1,7 +1,7 @@
 import pytest
 import respx
 from httpx import Response
-from devin_cli.api import ip_access_list, guardrail_violations, code_scans, queue, audit_logs, tags, blueprints, service_users
+from devin_cli.api import ip_access_list, guardrail_violations, code_scans, queue, audit_logs, tags, blueprints
 from devin_cli.config import config
 
 @pytest.fixture(autouse=True)
@@ -28,7 +28,7 @@ def test_guardrail_violations():
 
 @respx.mock
 def test_code_scans():
-    respx.get("https://api.devin.ai/v3beta1/enterprise/code-scans/findings").mock(
+    respx.get("https://api.devin.ai/v3/enterprise/code-scans/findings").mock(
         return_value=Response(200, json={"findings": []})
     )
     resp = code_scans.list_code_scan_findings()
@@ -52,7 +52,7 @@ def test_audit_logs():
 
 @respx.mock
 def test_org_tags():
-    respx.get("https://api.devin.ai/v3/organizations/test_org/tags").mock(
+    respx.get("https://api.devin.ai/v3/enterprise/organizations/test_org/tags").mock(
         return_value=Response(200, json={"tags": ["tag1", "tag2"]})
     )
     resp = tags.get_org_tags()
@@ -60,7 +60,7 @@ def test_org_tags():
 
 @respx.mock
 def test_blueprints():
-    respx.get("https://api.devin.ai/v3/organizations/test_org/blueprints").mock(
+    respx.get("https://api.devin.ai/v3/organizations/test_org/snapshot-setup/blueprints").mock(
         return_value=Response(200, json={"blueprints": []})
     )
     resp = blueprints.list_blueprints()

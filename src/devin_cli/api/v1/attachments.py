@@ -1,5 +1,6 @@
 import mimetypes
 from pathlib import Path
+from urllib.parse import quote
 from devin_cli.api.client import client
 
 def upload_file(file_path: str, **kwargs):
@@ -12,5 +13,5 @@ def upload_file(file_path: str, **kwargs):
         return client.post("attachments", files={"file": (path.name, f, mime_type)})
 
 def download_attachment(attachment_id: str, file_name: str, **kwargs):
-    # Depending on exactly what v1 required, it might just be the direct path or stream
-    return client.get(f"attachments/{attachment_id}")
+    """Download an attachment by UUID and filename."""
+    return client.get(f"attachments/{attachment_id}/{quote(file_name, safe='')}")

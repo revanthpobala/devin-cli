@@ -12,14 +12,14 @@ def setup_config():
 
 @respx.mock
 def test_list_repositories():
-    respx.get("https://api.devin.ai/v3beta1/organizations/test_org/repositories").mock(
+    respx.get("https://api.devin.ai/v3/organizations/test_org/repositories").mock(
         return_value=Response(200, json={"items": []})
     )
     repositories.list_repositories()
 
 @respx.mock
 def test_index_repository():
-    route = respx.put("https://api.devin.ai/v3beta1/organizations/test_org/repositories/owner/repo/indexing").mock(
+    route = respx.put("https://api.devin.ai/v3/organizations/test_org/repositories/owner/repo/indexing").mock(
         return_value=Response(200)
     )
     repositories.index_repository("owner/repo")

@@ -1,10 +1,14 @@
 from typing import List, Optional
-from devin_cli.api.client import client
+from devin_cli.api.client import client, clean_params, parse_json_value
 
-def list_sessions(limit: int = 100, offset: int = 0, tags: Optional[List[str]] = None):
-    params = {"limit": limit, "offset": offset}
-    if tags:
-        params["tags"] = tags
+def list_sessions(
+    limit: int = 100,
+    offset: int = 0,
+    skip: Optional[int] = None,
+    tags: Optional[List[str]] = None,
+    user_email: Optional[str] = None,
+):
+    params = clean_params(limit=limit, offset=offset, skip=skip, tags=tags, user_email=user_email)
     return client.get("sessions", params=params)
 
 def create_session(
@@ -49,11 +53,16 @@ def create_session(
         data["secret_ids"] = secret_ids
     if max_acu_limit:
         data["max_acu_limit"] = max_acu_limit
+    if structured_output_schema:
+        data["structured_output_schema"] = parse_json_value(structured_output_schema)
 
     return client.post("sessions", json=data)
 
 def get_session(session_id: str):
     return client.get(f"sessions/{session_id}")
+
+def get_session_attachments(session_id: str):
+    return client.get(f"sessions/{session_id}/attachments")
 
 def get_session_messages(session_id: str, limit: int = 100, offset: int = 0):
     resp = get_session(session_id)

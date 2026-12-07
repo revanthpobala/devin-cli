@@ -4,7 +4,10 @@ modules = [
     "attachments", "consumption", "knowledge", "members", "organizations",
     "playbooks", "repositories", "schedules", "secrets", "sessions",
     "pr_reviews", "tags", "blueprints", "ip_access_list", "guardrail_violations",
-    "code_scans", "queue", "audit_logs", "service_users"
+    "code_scans", "queue", "audit_logs", "service_users",
+    "automations", "oncall", "metrics", "roles", "idp_groups", "org_groups",
+    "hypervisors", "usage_policies", "managed_plugins", "security_profiles",
+    "review_settings", "devin_connect", "ai_gateway", "organization_settings",
 ]
 
 for mod in modules:
@@ -24,4 +27,3 @@ def __getattr__(name):
 """
     with open(f"src/devin_cli/api/{mod}.py", "w") as f:
         f.write(content)
-

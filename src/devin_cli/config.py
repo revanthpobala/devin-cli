@@ -135,11 +135,9 @@ class Config:
         
     @active_profile.setter
     def active_profile(self, value: str):
+        if self._loaded_file != self.config_file:
+            self._load()
         self._runtime_profile = value
-        if "profiles" not in self._data:
-            self._data["profiles"] = {}
-        if value not in self._data["profiles"]:
-            self._data["profiles"][value] = {}
             
     def _get_profile_data(self) -> dict:
         if self._loaded_file != self.config_file:

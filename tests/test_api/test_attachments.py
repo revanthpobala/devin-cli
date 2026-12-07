@@ -1,7 +1,6 @@
 import pytest
 import respx
 from httpx import Response
-from unittest.mock import patch, mock_open
 from devin_cli.api import attachments
 from devin_cli.config import config
 

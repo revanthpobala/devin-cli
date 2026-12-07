@@ -112,6 +112,17 @@ devin configure \
   --yes
 ```
 
+#### Custom Enterprise Domains
+Devin Enterprise customers on dedicated deployments (e.g. `https://api.<company>.devinenterprise.com/v3`) can pass `--base-url` or `DEVIN_BASE_URL` (the CLI automatically normalizes trailing `/v3` / `/v1` and `/v3beta1` paths):
+
+```bash
+devin configure \
+  --token "$DEVIN_API_TOKEN" \
+  --org "$DEVIN_ORG_ID" \
+  --base-url https://api.your-company.devinenterprise.com/v3 \
+  --yes
+```
+
 #### Custom Config File Path
 Override the default `~/.config/devin/config.json` location:
 
@@ -160,14 +171,21 @@ export DEVIN_CONFIG_FILE=/tmp/devin-ci.json
 | Command | Key Flags | Description |
 | :--- | :--- | :--- |
 | `create` | see below | Create a session |
-| `list` | `--limit`, `--json` | List sessions |
-| `get` | `[session_id]` | Get session details |
+| `list` | `--limit`, `--after`, `--all`, `--json` | List sessions |
+| `get` | `[session_id]`, `--json` | Get session details |
 | `watch` | `--interval` | Live-watch with exponential backoff |
+| `wait` | `--until`, `--timeout`, `--interval` | Block until session completes or terminates |
 | `message` | `[text]`, `--file` | Send message or file to session |
 | `messages` | `[session_id]` | Full conversation history |
-| `terminate` | `[session_id]` | Terminate a session |
+| `sleep` | `[session_id]` | Put an active session to sleep (v3) |
+| `archive` | `[session_id]` | Archive a session (v3) |
+| `unarchive` | `[session_id]` | Unarchive a session (v3) |
+| `terminate` | `[session_id]`, `--archive/--no-archive` | Terminate a session |
+| `attachments` | `[session_id]`, `--json` | List session attachments |
+| `tags` | `[session_id]`, `--json` | Get session tags (v3) |
 | `insights` | `[session_id]` | ACU / performance insights (v3) |
-| `cost` | `[session_id]` | ACU consumption |
+| `generate-insights` | `[session_id]` | Trigger on-demand insights generation (v3) |
+| `cost` | `[session_id]` | ACU consumption (v3) |
 
 > **Note for Service Tokens (`cog_`):** When retrieving a specific session via `devin sessions get <id>`, the CLI automatically falls back to filtering the org-wide `sessions list` via a `?session_ids=[<id>]` query parameter to gracefully bypass the `403 Forbidden` error natively returned by the direct API endpoint for service accounts.
 
@@ -198,6 +216,7 @@ export DEVIN_CONFIG_FILE=/tmp/devin-ci.json
 | `--attachment-url` | str (repeatable) | Attachment URLs (v3) |
 | `--structured-output-schema` | str | JSON schema for structured response (v3) |
 | `--structured-output-required` | flag | Require structured output tool call (v3) |
+| `--memory-enabled` / `--no-memory-enabled` | flag | Enable or opt out of Devin memory for this session (v3) |
 | `--create-as-user-id` | str | Enterprise: impersonate a user (v3) |
 | `--org` | str | Override org ID |
 
@@ -217,8 +236,8 @@ devin sessions create \
 
 | Command | Key Flags | Description |
 | :--- | :--- | :--- |
-| `trigger` | `--pr-url` | Trigger a Devin code review for a pull request |
-| `get` | `--pr-url`, `--repo-path`, `--pr-number` | Get latest review status for a pull request |
+| `trigger` | `--pr-url`, `--enterprise` | Trigger a Devin code review for a pull request |
+| `get` | `--pr-url`, `--commit-sha`, `--enterprise` | Get latest review status for a pull request |
 
 ### Organization Session Tags (`devin tags <cmd>`)
 
@@ -228,24 +247,68 @@ devin sessions create \
 | `append` | Append tags to organization allowed list (`--tag`) |
 | `replace` | Replace full set of allowed tags (`--tag`) |
 | `clear` | Clear all allowed tags |
+| `remove <tag>` | Remove a single allowed tag |
+| `get-default` | Get default session tag |
+| `set-default <tag>` | Set default session tag |
+| `clear-default` | Clear default session tag |
 
 ### Snapshot Blueprints (`devin blueprints <cmd>`)
 
 | Command | Description |
 | :--- | :--- |
-| `list` | List snapshot blueprints for the organization |
+| `list` | List snapshot blueprints (`--repo`, `--enterprise`) |
+| `get <id>` | Get blueprint details (`--enterprise`) |
 | `trigger-build` | Trigger a manual snapshot build |
-| `list-builds` | List history of snapshot builds |
+| `list-builds` | List history of snapshot builds (`--status`, `--first`, `--after`) |
+| `cancel-build <id>` | Cancel an in-flight snapshot build |
+| `pin-build <id>` | Pin organization to a successful build |
+| `unpin-build <id>` | Unpin a build |
+
+### Automations (`devin automations <cmd>`) — Replaces `schedules`
+
+| Command | Description |
+| :--- | :--- |
+| `list` | List organization automations (`--search`, `--enabled`, `--first`, `--after`) |
+| `get <id>` | Get automation details |
+| `create` | Create an automation (`--payload` JSON or `@file`) |
+| `update <id>` | Update an automation (`--payload` JSON or `@file`) |
+| `delete <id>` | Delete an automation |
+| `schemas` | Get automation event schemas (`--security-profile-id`) |
+| `templates` | List built-in automation templates |
+
+### Managed Plugins & Skills (`devin plugins <cmd>`) — Replaces `playbooks`
+
+| Command | Description |
+| :--- | :--- |
+| `bundles` | List uploaded managed plugin bundles (`--enterprise`) |
+| `skills <bundle_id>` | List skills in a bundle (`--enterprise`) |
+| `get-skill <bundle_id> <name>` | Get a skill from a bundle (`--enterprise`) |
+| `put-skill <bundle_id> <name>` | Create/replace a skill (`--content` or `--file`) |
+| `delete-skill <bundle_id> <name>` | Delete a skill from a bundle |
+| `upload` | Upload or replace a plugin bundle (`--payload` JSON or `@file`) |
+
+### Oncall, Metrics, Consumption & Settings
+
+| Group | Commands | Description |
+| :--- | :--- | :--- |
+| `devin oncall` | `list` \| `get` \| `create` \| `update` \| `delete` \| `schemas` | Manage oncall responders |
+| `devin metrics` | `dau` \| `wau` \| `mau` \| `active-users` \| `prs` \| `searches` \| `sessions` \| `sessions-by-category` \| `usage` | Query org or `--enterprise` metrics |
+| `devin consumption` | `cycles` \| `daily` \| `acu-limits` \| `set-acu-limit` \| `delete-acu-limit` | View ACU consumption and manage org ACU limits |
+| `devin security-profiles` | `list` \| `get` \| `settings` | Inspect org or `--enterprise` security profiles (`v3beta1`) |
+| `devin review-settings` | `triggers` \| `trigger-scopes` | Inspect default reviewer triggers (`v3beta1`) |
+| `devin ai-gateway` | `metrics` \| `models` | Query AI Gateway metrics and model prices (`v3beta1`) |
+| `devin org-settings` | `get-default-platform` \| `set-default-platform` | Manage organization default platform (`v3beta1`) |
 
 ### Knowledge (`devin knowledge <cmd>`)
 
 | Command | Description |
 | :--- | :--- |
 | `list` | List all knowledge notes |
+| `get <id>` | Get a knowledge note |
 | `create` | Create a knowledge note |
 | `delete <id>` | Delete a knowledge note |
 
-### Playbooks (`devin playbooks <cmd>`)
+### Playbooks (`devin playbooks <cmd>`) — *Deprecated (use `devin plugins`)*
 
 | Command | Description |
 | :--- | :--- |
@@ -256,45 +319,58 @@ devin sessions create \
 
 ### Secrets (`devin secrets <cmd>`)
 
+| Command | Key Flags | Description |
+| :--- | :--- | :--- |
+| `list` | | List organization secrets |
+| `create` | `--type`, `--is-sensitive/--no-sensitive`, `--note` | Create a secret |
+| `delete <id>` | | Delete a secret |
+
+### Schedules (`devin schedules <cmd>`) — *Deprecated (use `devin automations`)*
+
 | Command | Description |
 | :--- | :--- |
-| `list` | List organization secrets |
-| `create` | Create a secret |
-| `delete <id>` | Delete a secret |
-
-### Schedules (`devin schedules <cmd>`)
-
-| Command | Description |
-| :--- | :--- |
-| `list` | List schedules |
-| `create` | Create a CRON schedule |
+| `list` | List schedules (`--limit`, `--offset`) |
+| `create` | Create a CRON schedule (`--name`, `--playbook-id`) |
+| `get <id>` | Get schedule details |
+| `update <id>` | Update a schedule (`--name`, `--prompt`, `--cron`, `--enabled/--disabled`) |
+| `delete <id>` | Delete a schedule |
 
 ### Repositories (`devin repos <cmd>`)
 
 | Command | Description |
 | :--- | :--- |
-| `list` | List indexed repositories |
-| `index` | Force-index a repository |
+| `list` | List repositories (`--after`, `--all`) |
+| `status <path...>` | Check indexing status for one or more repositories |
+| `index <path>` | Force-index a repository |
 
 ### Attachments (`devin attachments <cmd>`)
 
 | Command | Description |
 | :--- | :--- |
 | `upload <file>` | Upload a file |
-| `download <id>` | Download an attachment |
+| `download <uuid> <name>` | Download an attachment |
 
 ### Enterprise Management (`devin enterprise <cmd>`)
 
 | Command Group / Command | Description |
 | :--- | :--- |
-| `whoami` | Show current identity |
+| `whoami` | Show current identity (`/v3/self`) |
 | `list-orgs` | List accessible organizations |
+| `orgs` | `list` \| `get` \| `create` \| `update` \| `delete` enterprise organizations |
 | `queue` | Get session queue health status |
-| `audit-logs` | List enterprise audit logs (`--limit`, `--order`) |
+| `audit-logs` | List enterprise or `--org` audit logs (`--limit`, `--after`, `--order`, `--action`) |
 | `ip-access-list` | `list` \| `add` \| `replace` \| `clear` enterprise IP allowlists |
-| `guardrails` | `list` guardrail violations (`--session-id`, `--guardrail-id`) |
-| `code-scans` | `findings` \| `metrics` \| `remediate` code scan findings |
-| `service-users` | `list` service users, `create-key`, `rotate-key`, `revoke-key` |
+| `guardrails` | `list` enterprise or `--org` guardrail violations (`--session-id`, `--guardrail-id`, `--first`, `--after`) |
+| `code-scans` | `findings` \| `metrics` \| `scans` \| `profiles` \| `remediate` (`--scan-id`, `--finding-id`, `--branch`, `--org`) |
+| `service-users` | `list` \| `get` \| `create-key` \| `rotate-key` \| `revoke-key` |
+| `roles` | `list` \| `get` enterprise RBAC roles |
+| `users` | `list` \| `get` \| `invite` enterprise and `--org` users |
+| `idp-groups` | `list` enterprise and `--org` IDP group role assignments |
+| `org-groups` | `get` enterprise organization group limits |
+| `hypervisors` | `list` enterprise hypervisors (`--status`, `--first`, `--after`) |
+| `usage-policies` | `budgets` \| `tiers` \| `requests` for enterprise usage policies |
+| `devin-connect` | `gateways` for Devin Connect (`v3beta1`) |
+| `review-billing` | `list` Devin Review repository billing rules (`v3beta1`) |
 
 ### Chain (`devin chain`)
 
@@ -356,10 +432,13 @@ run: |
 | Attachments (upload, download) | ✅ | ✅ |
 | Advanced Mode (`--advanced-mode`) | ⚠️ warned | ✅ |
 | Batch sessions (`--bypass-approval`) | ⚠️ warned | ✅ |
-| Session Insights | ❌ | ✅ |
-| Schedules | ❌ | ✅ |
-| Repositories | ❌ | ✅ |
-| Enterprise endpoints | ❌ | ✅ |
+| Session Attachments | ✅ | ✅ |
+| Session Insights & Sleep/Unarchive | ❌ | ✅ |
+| Automations & Oncall | ❌ | ✅ |
+| Schedules *(deprecated)* | ❌ | ✅ |
+| Repositories & Snapshot Blueprints | ❌ | ✅ |
+| Metrics, Consumption & Usage Policies | ❌ | ✅ |
+| Managed Plugins / Skills, Security Profiles & Enterprise endpoints | ❌ | ✅ |
 
 > v3-only flags are accepted but ignored on v1 profiles — the CLI prints a clear warning listing exactly which flags were dropped.
 

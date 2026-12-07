@@ -10,10 +10,10 @@ if "--json" in sys.argv or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
 import typer
 import time
 import json
+import re
 import httpx
 import functools
 import yaml
-import asyncio
 from pathlib import Path
 from typing import List, Optional
 from rich.console import Console
@@ -26,11 +26,13 @@ from devin_cli.api import (
     sessions, knowledge, playbooks, secrets, attachments, repositories,
     schedules, organizations, members, consumption, pr_reviews, tags,
     blueprints, ip_access_list, guardrail_violations, code_scans, queue,
-    audit_logs, service_users
+    audit_logs, service_users, automations, oncall, metrics, roles,
+    idp_groups, org_groups, hypervisors, usage_policies, managed_plugins,
+    security_profiles, review_settings, devin_connect, ai_gateway,
+    organization_settings,
 )
-from devin_cli.api.client import client, APIError
+from devin_cli.api.client import APIError
 import webbrowser
-import sys
 import hashlib
 import importlib.metadata
 from rich.prompt import Prompt
@@ -41,39 +43,55 @@ except Exception:
     try:
         __version__ = importlib.metadata.version("devin-cli")
     except importlib.metadata.PackageNotFoundError:
-        __version__ = "1.5.0"
+        __version__ = "1.6.0"
 
 # Early CLI flag detection for accurate menus, config loading, and mode setup
-def _extract_cli_arg(flags: list) -> Optional[str]:
+def _extract_cli_arg(flags: list, before_subcommand_only: bool = False) -> Optional[str]:
+    argv = sys.argv[1:]
+    if before_subcommand_only:
+        prefix = []
+        i = 0
+        while i < len(argv):
+            a = argv[i]
+            if not a.startswith("-"):
+                break
+            prefix.append(a)
+            if "=" not in a and i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                prefix.append(argv[i + 1])
+                i += 2
+            else:
+                i += 1
+        argv = prefix
+
     for flag in flags:
-        for idx, arg in enumerate(sys.argv):
+        for idx, arg in enumerate(argv):
             if arg == flag:
-                if idx + 1 < len(sys.argv) and not sys.argv[idx + 1].startswith("-"):
-                    return sys.argv[idx + 1]
+                if idx + 1 < len(argv) and not argv[idx + 1].startswith("-"):
+                    return argv[idx + 1]
             elif arg.startswith(f"{flag}="):
                 return arg.split("=", 1)[1]
     return None
 
-early_config_file = _extract_cli_arg(["--config-file", "-c"])
+early_config_file = _extract_cli_arg(["--config-file"])
 if early_config_file:
     config.set_config_file(early_config_file)
 elif os.environ.get("DEVIN_CONFIG_FILE"):
     config.set_config_file(os.environ["DEVIN_CONFIG_FILE"])
 
-early_profile = _extract_cli_arg(["--profile", "-p"])
+early_profile = _extract_cli_arg(["--profile"]) or _extract_cli_arg(["-p"], before_subcommand_only=True)
 if early_profile:
     config.active_profile = early_profile
 
-early_token = _extract_cli_arg(["--token", "-t"])
+early_token = _extract_cli_arg(["--token"])
 if early_token:
     config.runtime.api_token = early_token
 
-early_org = _extract_cli_arg(["--org", "-o"])
+early_org = _extract_cli_arg(["--org"])
 if early_org:
     config.runtime.org_id = early_org
     config.temporary_org_id = early_org
 
-early_base_url = _extract_cli_arg(["--base-url", "-b"])
+early_base_url = _extract_cli_arg(["--base-url"])
 if early_base_url:
     config.runtime.base_url = early_base_url
 
@@ -95,27 +113,45 @@ console = Console()
 # --- Sub-Apps for Organization API ---
 session_app = typer.Typer(help=f"Manage Devin sessions{v1_tag}", no_args_is_help=True)
 knowledge_app = typer.Typer(help=f"Manage knowledge notes{v1_tag}", no_args_is_help=True)
-playbook_app = typer.Typer(help=f"Manage team playbooks{v1_tag}", no_args_is_help=True)
+playbook_app = typer.Typer(help=f"[Deprecated -> plugins/skills] Manage team playbooks{v1_tag}", no_args_is_help=True)
 secret_app = typer.Typer(help=f"Manage organization secrets{v1_tag}", no_args_is_help=True)
-schedule_app = typer.Typer(help=f"Manage session schedules{v3_only}", no_args_is_help=True)
+schedule_app = typer.Typer(help=f"[Deprecated -> automations] Manage session schedules{v3_only}", no_args_is_help=True)
 attachment_app = typer.Typer(help=f"Manage session attachments{v1_tag}", no_args_is_help=True)
 repo_app = typer.Typer(help=f"Manage organization repositories{v3_only}", no_args_is_help=True)
 pr_review_app = typer.Typer(help=f"Manage Devin PR reviews{v3_only}", no_args_is_help=True)
 tag_app = typer.Typer(help=f"Manage organization session tags{v3_only}", no_args_is_help=True)
 blueprint_app = typer.Typer(help=f"Manage snapshot setup and builds{v3_only}", no_args_is_help=True)
+automation_app = typer.Typer(help=f"Manage organization automations{v3_only}", no_args_is_help=True)
+oncall_app = typer.Typer(help=f"Manage oncall responders{v3_only}", no_args_is_help=True)
+metrics_app = typer.Typer(help=f"View Devin usage and activity metrics{v3_only}", no_args_is_help=True)
+consumption_app = typer.Typer(help=f"View ACU consumption and limits{v3_only}", no_args_is_help=True)
+plugins_app = typer.Typer(help=f"Manage uploaded plugin bundles and skills{v3_only}", no_args_is_help=True)
+security_profiles_app = typer.Typer(help=f"Manage security profiles{v3_only}", no_args_is_help=True)
+review_settings_app = typer.Typer(help=f"Manage Devin Review settings{v3_only}", no_args_is_help=True)
+ai_gateway_app = typer.Typer(help=f"Query AI Gateway metrics and model pricing{v3_only}", no_args_is_help=True)
+org_settings_app = typer.Typer(help=f"Manage organization settings{v3_only}", no_args_is_help=True)
 enterprise_app = typer.Typer(help=f"Enterprise-scoped operations{v3_only}", no_args_is_help=True)
 
 app.add_typer(session_app, name="sessions", help="Manage Devin sessions")
 app.add_typer(session_app, name="session", hidden=True)
 app.add_typer(knowledge_app, name="knowledge", help="Manage knowledge notes")
-app.add_typer(playbook_app, name="playbooks", help="Manage team playbooks")
+app.add_typer(playbook_app, name="playbooks", help="[Deprecated -> plugins] Manage team playbooks")
 app.add_typer(secret_app, name="secrets", help="Manage organization secrets")
-app.add_typer(schedule_app, name="schedules", help="Manage session schedules")
+app.add_typer(schedule_app, name="schedules", help="[Deprecated -> automations] Manage session schedules")
 app.add_typer(repo_app, name="repos", help="Manage organization repositories")
 app.add_typer(pr_review_app, name="pr-reviews", help="Manage Devin PR reviews")
 app.add_typer(pr_review_app, name="pr", hidden=True)
 app.add_typer(tag_app, name="tags", help="Manage organization session tags")
 app.add_typer(blueprint_app, name="blueprints", help="Manage snapshot setup and builds")
+app.add_typer(automation_app, name="automations", help="Manage organization automations")
+app.add_typer(oncall_app, name="oncall", help="Manage oncall responders")
+app.add_typer(metrics_app, name="metrics", help="View usage and activity metrics")
+app.add_typer(consumption_app, name="consumption", help="View ACU consumption and limits")
+app.add_typer(plugins_app, name="plugins", help="Manage uploaded plugin bundles")
+app.add_typer(security_profiles_app, name="security-profiles", help="Manage security profiles")
+app.add_typer(review_settings_app, name="review-settings", help="Manage Devin Review settings")
+app.add_typer(ai_gateway_app, name="ai-gateway", help="Query AI Gateway metrics and models")
+app.add_typer(org_settings_app, name="org-settings", help="Manage organization settings")
 app.add_typer(enterprise_app, name="enterprise", help="Enterprise management")
 
 ASCII_LOGO = r"""
@@ -127,6 +163,9 @@ ASCII_LOGO = r"""
 /_____/\___/|___/_/_/ /_/   \____/_____/___/   
 [/bold cyan]
 """
+
+_JSON_SET_BY_CLI = False
+
 
 @app.callback(invoke_without_command=True)
 def main(
@@ -143,16 +182,22 @@ def main(
     """
     Unofficial CLI for Devin AI v3.
     """
+    global _JSON_SET_BY_CLI
     config.reset_runtime()
 
-    eff_token = token or _extract_cli_arg(["--token", "-t"])
-    eff_org = org or _extract_cli_arg(["--org", "-o"])
-    eff_base_url = base_url or _extract_cli_arg(["--base-url", "-b"])
+    eff_token = token or _extract_cli_arg(["--token"])
+    eff_org = org or _extract_cli_arg(["--org"])
+    eff_base_url = base_url or _extract_cli_arg(["--base-url"])
     eff_api_version = api_version or _extract_cli_arg(["--api-version"])
-    eff_config_file = config_file or _extract_cli_arg(["--config-file", "-c"])
+    eff_config_file = config_file or _extract_cli_arg(["--config-file"])
 
     if json_format:
+        if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
+            _JSON_SET_BY_CLI = True
         os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
+    elif _JSON_SET_BY_CLI:
+        os.environ.pop("DEVIN_OUTPUT_FORMAT", None)
+        _JSON_SET_BY_CLI = False
         
     if version:
         console.print(f"devin CLI version: {__version__}")
@@ -179,7 +224,6 @@ def handle_api_error(func):
     """Decorator to handle API errors gracefully."""
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
-        import os
         original_print = console.print
         try:
             if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
@@ -232,6 +276,35 @@ def get_current_session_id():
         raise typer.Exit(1)
     return sid
 
+
+def _emit_output(resp, title: str, json_output: bool = False):
+    """Render response as raw JSON or a rich Panel without mutating global env."""
+    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
+        return resp
+    if json_output:
+        print(json.dumps(resp, indent=2))
+        return resp
+    console.print(Panel(json.dumps(resp, indent=2), title=title))
+    return resp
+
+
+def _parse_json_arg(raw: Optional[str], field_name: str):
+    """Parse a JSON CLI argument string or @filepath into a Python object."""
+    if raw is None:
+        return None
+    text = Path(raw[1:]).read_text() if raw.startswith("@") else raw
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        console.print(f"[bold red]Error:[/bold red] Invalid JSON for {field_name}: {exc}")
+        raise typer.Exit(1)
+
+
+def _require_v3(feature: str):
+    if config.api_version == "v1":
+        console.print(f"[bold red]Error:[/bold red] {feature} is only supported in v3 API.")
+        raise typer.Exit(1)
+
 @app.command()
 def configure(
     token: Optional[str] = typer.Option(None, "--token", "-t", help="Your Devin API Token (starts with apk_ or cog_)"),
@@ -255,7 +328,7 @@ def configure(
     )
     
     # Check if token was provided via argument, early CLI arg, or runtime
-    token_val = token or _extract_cli_arg(["--token", "-t"]) or config.runtime.api_token
+    token_val = token or _extract_cli_arg(["--token"]) or config.runtime.api_token
     
     # Prompt interactively ONLY when no token was provided, --yes is not passed, not in CI, and stdin is a TTY
     is_interactive = not yes and not is_ci and sys.stdin.isatty() and token_val is None
@@ -265,7 +338,7 @@ def configure(
         if not final_token:
             console.print("[bold red]Error:[/bold red] API token is required. Pass --token or set DEVIN_API_TOKEN.")
             raise typer.Exit(1)
-        final_base_url = base_url or _extract_cli_arg(["--base-url", "-b"]) or config.base_url or "https://api.devin.ai/v3"
+        final_base_url = base_url or _extract_cli_arg(["--base-url"]) or config.base_url or "https://api.devin.ai/v3"
         final_api_version = (api_version or _extract_cli_arg(["--api-version"]) or config.api_version or "v3").lower()
         final_org = org_id if org_id is not None else (_extract_cli_arg(["--org"]) or config.org_id)
     else:
@@ -293,11 +366,9 @@ def configure(
 
     if not (final_token.startswith("apk_") or final_token.startswith("cog_")):
         console.print("[bold yellow]Warning:[/bold yellow] Token format might be outdated. v3 tokens usually start with 'apk_' or 'cog_'.")
-    
-    if "api.devin.ai" in final_base_url and "v3" in final_base_url and final_api_version == "v1":
-        final_base_url = final_base_url.replace("/v3", "/v1")
-    elif "api.devin.ai" in final_base_url and "v1" in final_base_url and final_api_version == "v3":
-        final_base_url = final_base_url.replace("/v1", "/v3")
+
+    stripped_base = re.sub(r"/v[123]$", "", final_base_url.rstrip("/"))
+    final_base_url = f"{stripped_base}/{final_api_version}"
 
     config.api_token = final_token
     config.base_url = final_base_url
@@ -307,18 +378,38 @@ def configure(
     console.print(f"[green]Configuration saved to {config.config_file}[/green]")
     return None
 
-def get_stable_terminal_state(status_enum: Optional[str]) -> str:
+def _extract_session_status(resp: dict):
+    """Return (status, status_detail) supporting both v3 (`status`) and v1 (`status_enum`)."""
+    if not isinstance(resp, dict):
+        return None, None
+    return resp.get("status_enum") or resp.get("status"), resp.get("status_detail")
+
+
+def get_stable_terminal_state(status_enum: Optional[str], status_detail: Optional[str] = None) -> str:
     if not status_enum:
         return "running"
     status = status_enum.lower()
-    if status == "finished":
-        return "completed"
+    detail = status_detail.lower() if isinstance(status_detail, str) else None
+    if status in ("finished", "exit"):
+        return "failed" if detail == "error" else "completed"
     elif status in ("failed", "error"):
         return "failed"
     elif status in ("stopped", "cancelled", "terminated"):
         return "terminated"
+    elif status == "suspended":
+        if detail == "finished":
+            return "completed"
+        if detail == "error":
+            return "failed"
+        return "terminated"
     elif status == "blocked":
         return "blocked"
+    elif status == "running":
+        if detail == "finished":
+            return "completed"
+        if detail in ("waiting_for_user", "waiting_for_approval"):
+            return "blocked"
+        return "running"
     else:
         return "running"
 
@@ -348,6 +439,7 @@ def create_session_cmd(
     bypass_approval: bool = typer.Option(False, "--bypass-approval", help="Skip UI approval step — child sessions start immediately (v3 only)"),
     structured_output_schema: Optional[str] = typer.Option(None, "--structured-output-schema", help="JSON schema string for structured response output (v3 only)"),
     structured_output_required: Optional[bool] = typer.Option(None, "--structured-output-required/--optional-structured-output", help="Require structured output tool call (v3 only)"),
+    memory_enabled: Optional[bool] = typer.Option(None, "--memory-enabled/--no-memory-enabled", help="Enable or opt out of Devin memory for this session (v3 only)"),
     force: bool = typer.Option(False, "--force", help="Force creation even if duplicate prompt is detected"),
     wait: bool = typer.Option(False, "--wait", "-w", help="Block until the session reaches a terminal status"),
     interval: int = typer.Option(5, "--interval", help="Polling interval in seconds when --wait is used"),
@@ -382,6 +474,7 @@ def create_session_cmd(
         ("--bypass-approval", bypass_approval or None),
         ("--structured-output-schema", structured_output_schema),
         ("--structured-output-required", structured_output_required),
+        ("--memory-enabled", memory_enabled is not None),
     ] if v]
     if api_ver == "v1" and v3_only_used:
         console.print(f"[bold yellow]Warning:[/bold yellow] The following flags are v3-only and will be ignored on a v1 profile: {', '.join(v3_only_used)}")
@@ -427,6 +520,7 @@ def create_session_cmd(
             create_as_user_id=create_as_user_id,
             bypass_approval=bypass_approval,
             structured_output_schema=structured_output_schema,
+            memory_enabled=memory_enabled,
         )
         sid = resp.get("session_id")
 
@@ -436,7 +530,6 @@ def create_session_cmd(
             console.print(f"Please complete the advanced mode setup in your browser:")
             console.print(f"[bold cyan]{adv_url}[/bold cyan]")
             if typer.confirm("Open browser now?"):
-                import webbrowser
                 webbrowser.open(adv_url)
 
         if sid:
@@ -451,16 +544,14 @@ def create_session_cmd(
                     while True:
                         time.sleep(interval)
                         poll = sessions.get_session(sid)
-                        current_status = poll.get("status_enum", "")
-                        stable_state = get_stable_terminal_state(current_status)
+                        current_status, status_detail = _extract_session_status(poll)
+                        stable_state = get_stable_terminal_state(current_status, status_detail)
                         s.update(f"[bold green]Status: {current_status}[/bold green]")
                         if stable_state not in ("running", "blocked"):
                             console.print(f"[bold green]Session finished:[/bold green] {current_status}")
                             break
         else:
             console.print("[yellow]Session created, but no ID returned immediately (awaiting advanced mode setup).[/yellow]")
-        
-    return resp
         
     return resp
 
@@ -516,7 +607,8 @@ def list_sessions_cmd(
 
     for s in items:
         if isinstance(s, dict):
-            s["terminal_state"] = get_stable_terminal_state(s.get("status_enum"))
+            st, sd = _extract_session_status(s)
+            s["terminal_state"] = get_stable_terminal_state(st, sd)
             
     if not items and config.api_token and config.api_token.startswith("cog_"):
         console.print("[yellow]Warning: Service tokens (cog_) may only have visibility into sessions they explicitly created, not all organization sessions.[/yellow]")
@@ -529,7 +621,6 @@ def list_sessions_cmd(
         final_resp["end_cursor"] = next_cursor
         final_resp["has_next_page"] = has_next
 
-    import os
     if json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
         if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
             console.print(json.dumps(final_resp, indent=2))
@@ -541,9 +632,10 @@ def list_sessions_cmd(
         table.add_column("Terminal State", style="blue")
         table.add_column("Title")
         for s in items:
+            st, _ = _extract_session_status(s)
             table.add_row(
                 s.get("session_id"),
-                s.get("status_enum"),
+                st,
                 s.get("terminal_state"),
                 s.get("title") or s.get("prompt", "")[:50]
             )
@@ -568,9 +660,9 @@ def get_session_cmd(
     sid = session_id or get_current_session_id()
     resp = sessions.get_session(sid)
     if isinstance(resp, dict):
-        resp["terminal_state"] = get_stable_terminal_state(resp.get("status_enum"))
+        st, sd = _extract_session_status(resp)
+        resp["terminal_state"] = get_stable_terminal_state(st, sd)
     
-    import os
     if json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
         if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
             console.print(json.dumps(resp, indent=2))
@@ -592,7 +684,6 @@ def session_insights_cmd(
     sid = session_id or get_current_session_id()
     resp = sessions.get_session_insights(sid)
     
-    import os
     if json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
         if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
             console.print(json.dumps(resp, indent=2))
@@ -616,7 +707,6 @@ def session_cost_cmd(
     """View ACU consumption."""
     if org: config.temporary_org_id = org
     
-    import os
     is_json = json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json"
     
     if session_id:
@@ -744,7 +834,6 @@ def list_messages_cmd(
             
         current_after = next_cursor
 
-    import os
     is_json = json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json"
     
     final_resp = {
@@ -775,15 +864,33 @@ def list_messages_cmd(
 @handle_api_error
 def terminate_session_cmd(
     session_id: Optional[str] = typer.Argument(None),
+    archive: Optional[bool] = typer.Option(None, "--archive/--no-archive", help="Archive the session upon termination (v3 only)"),
     org: Optional[str] = typer.Option(None, "--org"),
 ):
     """Terminate an active session."""
     if org: config.temporary_org_id = org
     sid = session_id or get_current_session_id()
     if typer.confirm(f"Terminate session {sid}?"):
-        sessions.terminate_session(sid)
+        if config.api_version == "v1":
+            sessions.terminate_session(sid)
+        else:
+            sessions.terminate_session(sid, archive=archive)
         console.print(f"[green]Session {sid} terminated.[/green]")
     return None
+
+@session_app.command("sleep")
+@handle_api_error
+def sleep_session_cmd(
+    session_id: Optional[str] = typer.Argument(None),
+    org: Optional[str] = typer.Option(None, "--org"),
+):
+    """Put an active session to sleep (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Sleep")
+    sid = session_id or get_current_session_id()
+    resp = sessions.sleep_session(sid)
+    console.print(f"[green]Session {sid} put to sleep.[/green]")
+    return resp
 
 @session_app.command("archive")
 @handle_api_error
@@ -802,6 +909,20 @@ def archive_session_cmd(
         console.print(f"[green]Session {sid} archived.[/green]")
     return None
 
+@session_app.command("unarchive")
+@handle_api_error
+def unarchive_session_cmd(
+    session_id: Optional[str] = typer.Argument(None),
+    org: Optional[str] = typer.Option(None, "--org"),
+):
+    """Unarchive a session (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Unarchive")
+    sid = session_id or get_current_session_id()
+    resp = sessions.unarchive_session(sid)
+    console.print(f"[green]Session {sid} unarchived.[/green]")
+    return resp
+
 @session_app.command("attachments")
 @handle_api_error
 def get_session_attachments_cmd(
@@ -809,16 +930,11 @@ def get_session_attachments_cmd(
     org: Optional[str] = typer.Option(None, "--org"),
     json_output: bool = typer.Option(False, "--json"),
 ):
-    """Get session attachments (v3 only)."""
+    """Get session attachments."""
     if org: config.temporary_org_id = org
     sid = session_id or get_current_session_id()
-    if config.api_version == "v1":
-        console.print("[bold red]Error:[/bold red] Attachments are only supported in v3 API.")
-        raise typer.Exit(1)
-        
     resp = sessions.get_session_attachments(sid)
     
-    import os
     if json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
         if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
             console.print(json.dumps(resp, indent=2))
@@ -843,7 +959,6 @@ def get_session_tags_cmd(
         
     resp = sessions.get_session_tags(sid)
     
-    import os
     if json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
         if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
             console.print(json.dumps(resp, indent=2))
@@ -915,8 +1030,8 @@ def wait_session_cmd(
                     console.print(f"\n[bold red]Error fetching session:[/bold red] {e}")
                     raise typer.Exit(1)
                     
-                status_enum = resp.get("status_enum")
-                term_state = get_stable_terminal_state(status_enum)
+                status_enum, status_detail = _extract_session_status(resp)
+                term_state = get_stable_terminal_state(status_enum, status_detail)
                 
                 status.update(f"[bold green]Current Status: {status_enum} (Terminal State: {term_state})[/bold green]")
                 
@@ -1127,24 +1242,38 @@ def delete_secret_cmd(
 @secret_app.command("create")
 @handle_api_error
 def create_secret_cmd(
-    name: str, 
+    name: str,
     value: str,
+    secret_type: str = typer.Option("key-value", "--type", help="Secret type (e.g. key-value, cookie)"),
+    is_sensitive: bool = typer.Option(True, "--is-sensitive/--no-sensitive", help="Mask secret value in logs"),
+    note: str = typer.Option("", "--note", help="Optional note describing the secret"),
     org: Optional[str] = typer.Option(None, "--org"),
 ):
     """Create an organization secret."""
     if org: config.temporary_org_id = org
-    secrets.create_secret(name, value)
+    if config.api_version == "v1":
+        secrets.create_secret(key=name, value=value, secret_type=secret_type, sensitive=is_sensitive, note=note)
+    else:
+        secrets.create_secret(key=name, value=value, secret_type=secret_type, is_sensitive=is_sensitive, note=note or None)
     console.print(f"[green]Secret '{name}' created.[/green]")
-    
     return None
 
 # --- Schedules ---
 @schedule_app.command("list")
 @handle_api_error
-def list_schedules_cmd(org: Optional[str] = typer.Option(None, "--org")):
+def list_schedules_cmd(
+    limit: int = typer.Option(100, "--limit"),
+    offset: int = typer.Option(0, "--offset"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
     """List recurring schedules."""
     if org: config.temporary_org_id = org
-    resp = schedules.list_schedules()
+    resp = schedules.list_schedules(limit=limit, offset=offset)
+    if json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
+        if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
+            print(json.dumps(resp, indent=2))
+        return resp
     items = resp.get("schedules", resp.get("items", []))
     table = Table(title="Schedules")
     table.add_column("ID", style="cyan")
@@ -1156,24 +1285,64 @@ def list_schedules_cmd(org: Optional[str] = typer.Option(None, "--org")):
         cron = str(item.get("frequency") or item.get("cron") or "")
         table.add_row(schedule_id, title, cron)
     console.print(table)
-    
-
     return resp
+
 @schedule_app.command("create")
 @handle_api_error
 def create_schedule_cmd(
-    prompt: str, 
-    cron: str, 
-    title: Optional[str] = None,
+    prompt: str,
+    cron: str,
+    title: Optional[str] = typer.Argument(None),
+    name: Optional[str] = typer.Option(None, "--name", "-n", help="Schedule name"),
+    playbook_id: Optional[str] = typer.Option(None, "--playbook-id"),
     org: Optional[str] = typer.Option(None, "--org"),
 ):
     """Create a recurring schedule."""
     if org: config.temporary_org_id = org
-    resp = schedules.create_schedule(prompt=prompt, cron=cron, title=title)
+    resp = schedules.create_schedule(prompt=prompt, cron=cron, title=name or title, playbook_id=playbook_id)
     schedule_id = resp.get('id') or resp.get('scheduled_session_id')
     console.print(f"[green]Created schedule:[/green] {schedule_id}")
-
     return resp
+
+@schedule_app.command("get")
+@handle_api_error
+def get_schedule_cmd(
+    schedule_id: str,
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get a schedule by ID."""
+    if org: config.temporary_org_id = org
+    return _emit_output(schedules.get_schedule(schedule_id), f"Schedule {schedule_id}", json_output)
+
+@schedule_app.command("update")
+@handle_api_error
+def update_schedule_cmd(
+    schedule_id: str,
+    name: Optional[str] = typer.Option(None, "--name"),
+    prompt: Optional[str] = typer.Option(None, "--prompt"),
+    cron: Optional[str] = typer.Option(None, "--cron"),
+    enabled: Optional[bool] = typer.Option(None, "--enabled/--disabled"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Update a schedule."""
+    if org: config.temporary_org_id = org
+    resp = schedules.update_schedule(schedule_id, prompt=prompt, cron=cron, name=name, enabled=enabled)
+    return _emit_output(resp, f"Updated Schedule {schedule_id}", json_output)
+
+@schedule_app.command("delete")
+@handle_api_error
+def delete_schedule_cmd(
+    schedule_id: str,
+    org: Optional[str] = typer.Option(None, "--org"),
+):
+    """Delete a schedule."""
+    if org: config.temporary_org_id = org
+    if typer.confirm(f"Delete schedule {schedule_id}?"):
+        schedules.delete_schedule(schedule_id)
+        console.print(f"[green]Schedule {schedule_id} deleted.[/green]")
+    return None
 
 # --- Repositories ---
 @repo_app.command("list")
@@ -1390,9 +1559,14 @@ def status_repo_cmd(
             if "error" in res:
                 details = f"[red]{res['error']}[/red]"
             else:
-                latest = res.get("latest_index") or {}
+                latest = (
+                    res.get("latest_index")
+                    or (res.get("latest_indexes")[0] if res.get("latest_indexes") else None)
+                    or res.get("latest_completed_search_index_job")
+                    or {}
+                )
                 status = latest.get("status", "unknown") if latest else "N/A"
-                branch = latest.get("branch_name", "") if latest else ""
+                branch = latest.get("branch_name") or latest.get("branch", "") if latest else ""
                 details = f"Status: {status}" + (f" ({branch})" if branch else "")
                 
             table.add_row(path, enabled, details)
@@ -1480,7 +1654,8 @@ def status_cmd():
     """Show the status of the current active session."""
     sid = get_current_session_id()
     resp = sessions.get_session(sid)
-    status = resp.get("status_enum", "unknown")
+    status_val, _ = _extract_session_status(resp)
+    status = status_val or "unknown"
     title  = resp.get("title") or resp.get("prompt", "")[:60]
     url    = resp.get("url", "")
     acus   = resp.get("acus_consumed") or resp.get("acu_used")
@@ -1524,15 +1699,15 @@ def watch_session_cmd(
     if org: config.temporary_org_id = org
     sid = session_id or get_current_session_id()
 
-    terminal_statuses = {"stopped", "finished", "error", "cancelled", "failed"}
     backoff = interval
 
     def build_status_panel(resp: dict) -> Panel:
-        status_val = resp.get("status_enum", "unknown")
+        st, _ = _extract_session_status(resp)
+        status_val = st or "unknown"
         title_val  = resp.get("title") or resp.get("prompt", "")[:60]
         acus       = resp.get("acus_consumed") or resp.get("acu_used", "n/a")
-        color      = {"running": "green", "stopped": "red", "paused": "yellow",
-                      "finished": "blue", "blocked": "red"}.get(status_val, "cyan")
+        color      = {"running": "green", "stopped": "red", "paused": "yellow", "suspended": "yellow",
+                      "finished": "blue", "exit": "blue", "blocked": "red", "error": "red"}.get(status_val, "cyan")
         text = Text()
         text.append("Session: ", style="bold")
         text.append(f"{sid}\n", style="cyan")
@@ -1555,7 +1730,8 @@ def watch_session_cmd(
                 resp = sessions.get_session(sid)
                 live.update(build_status_panel(resp))
 
-                if resp.get("status_enum", "").lower() in terminal_statuses:
+                st_val, sd_val = _extract_session_status(resp)
+                if get_stable_terminal_state(st_val, sd_val) not in ("running", "blocked"):
                     live.update(build_status_panel(resp))
                     break
 
@@ -1565,7 +1741,8 @@ def watch_session_cmd(
             console.print("\n[dim]Watch stopped.[/dim]")
             return
 
-    console.print(f"[bold green]Session {resp.get('status_enum')}![/bold green]")
+    final_st, _ = _extract_session_status(resp)
+    console.print(f"[bold green]Session {final_st}![/bold green]")
     return resp
 
 # --- Flat top-level aliases (backward compat with 0.1.x command structure) ---
@@ -1632,7 +1809,8 @@ def list_sessions_top_cmd(
     table.add_column("Status", style="magenta")
     table.add_column("Title")
     for s in sess_list:
-        table.add_row(s.get("session_id"), s.get("status_enum"), s.get("title") or s.get("prompt", "")[:50])
+        st_val, _ = _extract_session_status(s)
+        table.add_row(s.get("session_id"), st_val, s.get("title") or s.get("prompt", "")[:50])
     console.print(table)
     return resp
 
@@ -1655,7 +1833,7 @@ def create_session_top_cmd(
                        tags=None, repos=None, knowledge_ids=None, secret_ids=None,
                        session_secrets_raw=None, session_links=None, attachment_urls=None, create_as_user_id=None,
                        bypass_approval=False, structured_output_schema=None,
-                       structured_output_required=None, force=force, wait=wait, interval=interval)
+                       structured_output_required=None, memory_enabled=None, force=force, wait=wait, interval=interval)
     return None
 
 @app.command("upload")
@@ -1700,7 +1878,7 @@ def attach_cmd(
                        child_playbook_id=None, tags=None, repos=None, knowledge_ids=None, secret_ids=None,
                        session_secrets_raw=None, session_links=None, attachment_urls=None, create_as_user_id=None,
                        bypass_approval=False, structured_output_schema=None,
-                       structured_output_required=None, force=force, wait=wait, interval=interval)
+                       structured_output_required=None, memory_enabled=None, force=force, wait=wait, interval=interval)
     return None
 
 @app.command("update-tags")
@@ -1900,9 +2078,9 @@ def chain_cmd(
         backoff = 2
         while True:
             resp = sessions.get_session(current_sid)
-            status = resp.get("status_enum", "")
-            if status in {"finished", "stopped", "error"}:
-                console.print(f"Step {i+1} done (status: {status}).")
+            st_val, sd_val = _extract_session_status(resp)
+            if get_stable_terminal_state(st_val, sd_val) not in ("running", "blocked"):
+                console.print(f"Step {i+1} done (status: {st_val}).")
                 break
             time.sleep(min(backoff, 10))
             backoff = min(backoff * 1.5, 10)
@@ -1934,43 +2112,38 @@ def generate_session_insights_cmd(
 @handle_api_error
 def trigger_pr_review_cmd(
     pr_url: str = typer.Option(..., "--pr-url", "-u", help="Pull request URL to review"),
+    enterprise: bool = typer.Option(False, "--enterprise", help="Use enterprise scope"),
     org: Optional[str] = typer.Option(None, "--org"),
     json_output: bool = typer.Option(False, "--json", help="Output raw JSON"),
 ):
     """Trigger a Devin Review for a pull/merge request (v3 only)."""
     if org: config.temporary_org_id = org
-    if config.api_version == "v1":
-        console.print("[bold red]Error:[/bold red] PR reviews are only supported in v3 API.")
-        raise typer.Exit(1)
-    if json_output:
-        os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
-    resp = pr_reviews.trigger_pr_review(pr_url)
-    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-        return resp
-    console.print(Panel(json.dumps(resp, indent=2), title="Devin PR Review Triggered"))
-    return resp
+    _require_v3("PR reviews")
+    resp = (
+        pr_reviews.trigger_enterprise_pr_review(pr_url)
+        if enterprise
+        else pr_reviews.trigger_pr_review(pr_url)
+    )
+    return _emit_output(resp, "Devin PR Review Triggered", json_output)
 
 @pr_review_app.command("get")
 @handle_api_error
 def get_pr_review_cmd(
-    pr_url: Optional[str] = typer.Option(None, "--pr-url", "-u", help="Pull request URL"),
-    repo_path: Optional[str] = typer.Option(None, "--repo-path", help="Repo path (e.g. github.com/owner/repo)"),
-    pr_number: Optional[int] = typer.Option(None, "--pr-number", help="PR number"),
+    pr_url: str = typer.Option(..., "--pr-url", "-u", help="Pull request URL"),
+    commit_sha: Optional[str] = typer.Option(None, "--commit-sha", help="Optional commit SHA"),
+    enterprise: bool = typer.Option(False, "--enterprise", help="Use enterprise scope"),
     org: Optional[str] = typer.Option(None, "--org"),
     json_output: bool = typer.Option(False, "--json", help="Output raw JSON"),
 ):
     """Get latest Devin Review status for a PR (v3 only)."""
     if org: config.temporary_org_id = org
-    if config.api_version == "v1":
-        console.print("[bold red]Error:[/bold red] PR reviews are only supported in v3 API.")
-        raise typer.Exit(1)
-    if json_output:
-        os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
-    resp = pr_reviews.get_pr_review_status(pr_url=pr_url, repo_path=repo_path, pr_number=pr_number)
-    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-        return resp
-    console.print(Panel(json.dumps(resp, indent=2), title="Devin PR Review Status"))
-    return resp
+    _require_v3("PR reviews")
+    resp = (
+        pr_reviews.get_enterprise_pr_review_status(pr_url=pr_url, commit_sha=commit_sha)
+        if enterprise
+        else pr_reviews.get_pr_review_status(pr_url=pr_url, commit_sha=commit_sha)
+    )
+    return _emit_output(resp, "Devin PR Review Status", json_output)
 
 # Organization Session Tags
 @tag_app.command("list")
@@ -1981,13 +2154,7 @@ def list_org_tags_cmd(
 ):
     """List allowed session tags for the organization (v3 only)."""
     if org: config.temporary_org_id = org
-    if json_output:
-        os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
-    resp = tags.get_org_tags()
-    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-        return resp
-    console.print(Panel(json.dumps(resp, indent=2), title="Allowed Organization Session Tags"))
-    return resp
+    return _emit_output(tags.get_org_tags(org_id=org), "Allowed Organization Session Tags", json_output)
 
 @tag_app.command("append")
 @handle_api_error
@@ -1997,7 +2164,7 @@ def append_org_tags_cmd(
 ):
     """Append allowed session tags for the organization (v3 only)."""
     if org: config.temporary_org_id = org
-    resp = tags.append_org_tags(tag_list)
+    resp = tags.append_org_tags(tag_list, org_id=org)
     console.print(f"[green]Tags appended successfully.[/green]")
     return resp
 
@@ -2009,7 +2176,7 @@ def replace_org_tags_cmd(
 ):
     """Replace all allowed session tags for the organization (v3 only)."""
     if org: config.temporary_org_id = org
-    resp = tags.replace_org_tags(tag_list)
+    resp = tags.replace_org_tags(tag_list, org_id=org)
     console.print(f"[green]Allowed tags replaced successfully.[/green]")
     return resp
 
@@ -2019,27 +2186,80 @@ def clear_org_tags_cmd(org: Optional[str] = typer.Option(None, "--org")):
     """Clear all allowed session tags for the organization (v3 only)."""
     if org: config.temporary_org_id = org
     if typer.confirm("Clear all allowed session tags?"):
-        resp = tags.clear_org_tags()
+        resp = tags.clear_org_tags(org_id=org)
         console.print(f"[green]Allowed tags cleared.[/green]")
         return resp
     return None
+
+@tag_app.command("remove")
+@handle_api_error
+def remove_org_tag_cmd(tag: str, org: Optional[str] = typer.Option(None, "--org")):
+    """Remove a single allowed session tag from the organization (v3 only)."""
+    if org: config.temporary_org_id = org
+    resp = tags.remove_org_tag(tag, org_id=org)
+    console.print(f"[green]Tag '{tag}' removed.[/green]")
+    return resp
+
+@tag_app.command("get-default")
+@handle_api_error
+def get_default_tag_cmd(
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get default session tag for the organization (v3 only)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(tags.get_default_tag(org_id=org), "Default Organization Tag", json_output)
+
+@tag_app.command("set-default")
+@handle_api_error
+def set_default_tag_cmd(tag: str, org: Optional[str] = typer.Option(None, "--org")):
+    """Set default session tag for the organization (v3 only)."""
+    if org: config.temporary_org_id = org
+    resp = tags.set_default_tag(tag, org_id=org)
+    console.print(f"[green]Default tag set to '{tag}'.[/green]")
+    return resp
+
+@tag_app.command("clear-default")
+@handle_api_error
+def clear_default_tag_cmd(org: Optional[str] = typer.Option(None, "--org")):
+    """Clear default session tag for the organization (v3 only)."""
+    if org: config.temporary_org_id = org
+    resp = tags.clear_default_tag(org_id=org)
+    console.print("[green]Default tag cleared.[/green]")
+    return resp
 
 # Blueprints
 @blueprint_app.command("list")
 @handle_api_error
 def list_blueprints_cmd(
+    repo_name: Optional[str] = typer.Option(None, "--repo"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
     org: Optional[str] = typer.Option(None, "--org"),
     json_output: bool = typer.Option(False, "--json", help="Output raw JSON"),
 ):
-    """List snapshot blueprints for the organization (v3 only)."""
+    """List snapshot blueprints (v3 only)."""
     if org: config.temporary_org_id = org
-    if json_output:
-        os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
-    resp = blueprints.list_blueprints()
-    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-        return resp
-    console.print(Panel(json.dumps(resp, indent=2), title="Blueprints"))
-    return resp
+    return _emit_output(
+        blueprints.list_blueprints(repo_name=repo_name, enterprise=enterprise),
+        "Blueprints",
+        json_output,
+    )
+
+@blueprint_app.command("get")
+@handle_api_error
+def get_blueprint_cmd(
+    blueprint_id: str,
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get snapshot blueprint details (v3 only)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(
+        blueprints.get_blueprint(blueprint_id, enterprise=enterprise),
+        f"Blueprint {blueprint_id}",
+        json_output,
+    )
 
 @blueprint_app.command("trigger-build")
 @handle_api_error
@@ -2053,41 +2273,81 @@ def trigger_blueprint_build_cmd(org: Optional[str] = typer.Option(None, "--org")
 @blueprint_app.command("list-builds")
 @handle_api_error
 def list_blueprint_builds_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    status: Optional[str] = typer.Option(None, "--status"),
     org: Optional[str] = typer.Option(None, "--org"),
     json_output: bool = typer.Option(False, "--json", help="Output raw JSON"),
 ):
     """List snapshot builds for the organization (v3 only)."""
     if org: config.temporary_org_id = org
-    if json_output:
-        os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
-    resp = blueprints.list_builds()
-    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-        return resp
-    console.print(Panel(json.dumps(resp, indent=2), title="Snapshot Builds"))
+    return _emit_output(
+        blueprints.list_builds(after=after, first=first, status=status),
+        "Snapshot Builds",
+        json_output,
+    )
+
+@blueprint_app.command("cancel-build")
+@handle_api_error
+def cancel_blueprint_build_cmd(build_id: str, org: Optional[str] = typer.Option(None, "--org")):
+    """Cancel an in-flight snapshot build (v3 only)."""
+    if org: config.temporary_org_id = org
+    resp = blueprints.cancel_build(build_id)
+    console.print(f"[green]Build {build_id} cancelled.[/green]")
+    return resp
+
+@blueprint_app.command("pin-build")
+@handle_api_error
+def pin_blueprint_build_cmd(build_id: str, org: Optional[str] = typer.Option(None, "--org")):
+    """Pin organization to a successful snapshot build (v3 only)."""
+    if org: config.temporary_org_id = org
+    resp = blueprints.pin_build(build_id)
+    console.print(f"[green]Build {build_id} pinned.[/green]")
+    return resp
+
+@blueprint_app.command("unpin-build")
+@handle_api_error
+def unpin_blueprint_build_cmd(build_id: str, org: Optional[str] = typer.Option(None, "--org")):
+    """Unpin a snapshot build (v3 only)."""
+    if org: config.temporary_org_id = org
+    resp = blueprints.unpin_build(build_id)
+    console.print(f"[green]Build {build_id} unpinned.[/green]")
     return resp
 
 # Enterprise Sub-Apps & Commands
 ip_app = typer.Typer(help="Manage enterprise IP access allowlists", no_args_is_help=True)
 guardrail_app = typer.Typer(help="View guardrail violations", no_args_is_help=True)
 code_scan_app = typer.Typer(help="View and remediate code scan findings", no_args_is_help=True)
-service_user_app = typer.Typer(help="Manage service user API keys", no_args_is_help=True)
+service_user_app = typer.Typer(help="Manage service users and API keys", no_args_is_help=True)
+roles_app = typer.Typer(help="Inspect enterprise RBAC roles", no_args_is_help=True)
+users_app = typer.Typer(help="Manage enterprise and organization users", no_args_is_help=True)
+idp_groups_app = typer.Typer(help="Manage enterprise and organization IDP groups", no_args_is_help=True)
+org_groups_app = typer.Typer(help="Manage organization group limits", no_args_is_help=True)
+hypervisors_app = typer.Typer(help="List enterprise hypervisors", no_args_is_help=True)
+usage_policies_app = typer.Typer(help="Manage enterprise usage policy budgets, tiers, and requests", no_args_is_help=True)
+devin_connect_app = typer.Typer(help="Manage Devin Connect gateways and destinations", no_args_is_help=True)
+review_billing_app = typer.Typer(help="Manage Devin Review repository billing rules", no_args_is_help=True)
+orgs_app = typer.Typer(help="Manage enterprise organizations", no_args_is_help=True)
 
 enterprise_app.add_typer(ip_app, name="ip-access-list", help="Manage IP access allowlist")
 enterprise_app.add_typer(guardrail_app, name="guardrails", help="View guardrail violations")
 enterprise_app.add_typer(code_scan_app, name="code-scans", help="Manage code scans")
 enterprise_app.add_typer(service_user_app, name="service-users", help="Manage service users")
+enterprise_app.add_typer(roles_app, name="roles", help="List and inspect roles")
+enterprise_app.add_typer(users_app, name="users", help="Manage users")
+enterprise_app.add_typer(idp_groups_app, name="idp-groups", help="Manage IDP groups")
+enterprise_app.add_typer(org_groups_app, name="org-groups", help="Manage org group limits")
+enterprise_app.add_typer(hypervisors_app, name="hypervisors", help="List hypervisors")
+enterprise_app.add_typer(usage_policies_app, name="usage-policies", help="Manage usage policy budgets & tiers")
+enterprise_app.add_typer(devin_connect_app, name="devin-connect", help="Manage Devin Connect gateways")
+enterprise_app.add_typer(review_billing_app, name="review-billing", help="Manage Review repo billing rules")
+enterprise_app.add_typer(orgs_app, name="orgs", help="Manage organizations")
 
 @ip_app.command("list")
 @handle_api_error
 def list_ip_access_list_cmd(json_output: bool = typer.Option(False, "--json", help="Output raw JSON")):
     """Get enterprise IP access allowlist (v3 only)."""
-    if json_output:
-        os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
-    resp = ip_access_list.get_ip_access_list()
-    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-        return resp
-    console.print(Panel(json.dumps(resp, indent=2), title="IP Access List"))
-    return resp
+    return _emit_output(ip_access_list.get_ip_access_list(), "IP Access List", json_output)
 
 @ip_app.command("add")
 @handle_api_error
@@ -2118,51 +2378,102 @@ def clear_ip_access_list_cmd():
 @guardrail_app.command("list")
 @handle_api_error
 def list_guardrail_violations_cmd(
+    first: int = typer.Option(100, "--first", "--limit"),
+    after: Optional[str] = typer.Option(None, "--after"),
     session_id: Optional[str] = typer.Option(None, "--session-id"),
     guardrail_id: Optional[str] = typer.Option(None, "--guardrail-id"),
+    org: Optional[str] = typer.Option(None, "--org", help="Scope to an organization ID"),
     json_output: bool = typer.Option(False, "--json", help="Output raw JSON"),
 ):
     """List guardrail violations (v3 only)."""
-    if json_output:
-        os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
-    resp = guardrail_violations.list_guardrail_violations(session_id=session_id, guardrail_id=guardrail_id)
-    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-        return resp
-    console.print(Panel(json.dumps(resp, indent=2), title="Guardrail Violations"))
-    return resp
+    resp = (
+        guardrail_violations.list_org_guardrail_violations(
+            org_id=org, first=first, after=after, session_id=session_id, guardrail_id=guardrail_id
+        )
+        if org
+        else guardrail_violations.list_guardrail_violations(
+            first=first, after=after, session_id=session_id, guardrail_id=guardrail_id
+        )
+    )
+    return _emit_output(resp, "Guardrail Violations", json_output)
 
 @code_scan_app.command("findings")
 @handle_api_error
-def list_code_scan_findings_cmd(json_output: bool = typer.Option(False, "--json", help="Output raw JSON")):
-    """List enterprise code scan findings (v3 only)."""
-    if json_output:
-        os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
-    resp = code_scans.list_code_scan_findings()
-    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-        return resp
-    console.print(Panel(json.dumps(resp, indent=2), title="Code Scan Findings"))
-    return resp
+def list_code_scan_findings_cmd(
+    first: int = typer.Option(100, "--first"),
+    after: Optional[str] = typer.Option(None, "--after"),
+    scan_id: Optional[str] = typer.Option(None, "--scan-id"),
+    repo_name: Optional[str] = typer.Option(None, "--repo"),
+    severity: Optional[str] = typer.Option(None, "--severity"),
+    status: Optional[str] = typer.Option(None, "--status"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json", help="Output raw JSON"),
+):
+    """List enterprise or organization code scan findings (v3 only)."""
+    resp = code_scans.list_code_scan_findings(
+        first=first, after=after, scan_id=scan_id, repo_name=repo_name,
+        severity=severity, status=status, enterprise=not bool(org), org_id=org,
+    )
+    return _emit_output(resp, "Code Scan Findings", json_output)
 
 @code_scan_app.command("metrics")
 @handle_api_error
-def get_code_scan_metrics_cmd(json_output: bool = typer.Option(False, "--json", help="Output raw JSON")):
-    """Get enterprise code scan metrics (v3 only)."""
-    if json_output:
-        os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
-    resp = code_scans.get_code_scan_metrics()
-    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-        return resp
-    console.print(Panel(json.dumps(resp, indent=2), title="Code Scan Metrics"))
-    return resp
+def get_code_scan_metrics_cmd(
+    time_after: Optional[str] = typer.Option(None, "--time-after"),
+    time_before: Optional[str] = typer.Option(None, "--time-before"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json", help="Output raw JSON"),
+):
+    """Get enterprise or organization code scan metrics (v3 only)."""
+    resp = code_scans.get_code_scan_metrics(
+        time_before=time_before, time_after=time_after, enterprise=not bool(org), org_id=org
+    )
+    return _emit_output(resp, "Code Scan Metrics", json_output)
+
+@code_scan_app.command("scans")
+@handle_api_error
+def list_code_scans_cmd(
+    first: int = typer.Option(100, "--first"),
+    after: Optional[str] = typer.Option(None, "--after"),
+    repo_name: Optional[str] = typer.Option(None, "--repo"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List code scans (v3 only)."""
+    resp = code_scans.list_code_scans(
+        first=first, after=after, repo_name=repo_name, enterprise=not bool(org), org_id=org
+    )
+    return _emit_output(resp, "Code Scans", json_output)
+
+@code_scan_app.command("profiles")
+@handle_api_error
+def list_code_scan_profiles_cmd(
+    first: int = typer.Option(100, "--first"),
+    after: Optional[str] = typer.Option(None, "--after"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List code scan profiles (v3 only)."""
+    resp = code_scans.list_code_scan_profiles(
+        first=first, after=after, enterprise=not bool(org), org_id=org
+    )
+    return _emit_output(resp, "Code Scan Profiles", json_output)
 
 @code_scan_app.command("remediate")
 @handle_api_error
 def remediate_code_scan_cmd(
+    scan_id: str = typer.Option(..., "--scan-id", "-s", help="Code scan ID"),
     finding_id: str = typer.Option(..., "--finding-id", "-f", help="Code scan finding ID"),
-    prompt_override: Optional[str] = typer.Option(None, "--prompt-override", help="Optional prompt override"),
+    branch: Optional[str] = typer.Option(None, "--branch", help="Optional target branch"),
+    org: Optional[str] = typer.Option(None, "--org", help="Organization ID"),
+    enterprise_org: bool = typer.Option(False, "--enterprise-org", help="Use enterprise org path"),
 ):
     """Launch a Devin session to remediate a code scan finding (v3 only)."""
-    resp = code_scans.remediate_code_scan_finding(finding_id=finding_id, prompt_override=prompt_override)
+    if org and not enterprise_org:
+        config.temporary_org_id = org
+    resp = code_scans.remediate_code_scan_finding(
+        finding_id=finding_id, scan_id=scan_id, branch=branch, org_id=org, enterprise_org=enterprise_org
+    )
     console.print(f"[green]Remediation session created.[/green]")
     return resp
 
@@ -2170,50 +2481,59 @@ def remediate_code_scan_cmd(
 @handle_api_error
 def get_queue_status_cmd(json_output: bool = typer.Option(False, "--json", help="Output raw JSON")):
     """Get enterprise session queue health status (v3 only)."""
-    if json_output:
-        os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
-    resp = queue.get_queue_status()
-    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-        return resp
-    console.print(Panel(json.dumps(resp, indent=2), title="Queue Health Status"))
-    return resp
+    return _emit_output(queue.get_queue_status(), "Queue Health Status", json_output)
 
 @enterprise_app.command("audit-logs")
 @handle_api_error
 def list_audit_logs_cmd(
-    limit: int = typer.Option(100, "--limit"),
+    limit: int = typer.Option(100, "--limit", "--first"),
+    after: Optional[str] = typer.Option(None, "--after"),
     order: str = typer.Option("desc", "--order", help="asc or desc"),
+    action: Optional[str] = typer.Option(None, "--action"),
+    org: Optional[str] = typer.Option(None, "--org", help="Scope to an organization ID"),
     json_output: bool = typer.Option(False, "--json", help="Output raw JSON"),
 ):
-    """List enterprise audit logs (v3 only)."""
-    if json_output:
-        os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
-    resp = audit_logs.list_audit_logs(limit=limit, order=order)
-    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-        return resp
-    console.print(Panel(json.dumps(resp, indent=2), title="Enterprise Audit Logs"))
-    return resp
+    """List enterprise or organization audit logs (v3 only)."""
+    resp = (
+        audit_logs.list_org_audit_logs(org_id=org, first=limit, after=after, order=order, action=action)
+        if org
+        else audit_logs.list_audit_logs(first=limit, after=after, order=order, action=action)
+    )
+    return _emit_output(resp, "Audit Logs", json_output)
 
 @service_user_app.command("list")
 @handle_api_error
-def list_service_users_cmd(json_output: bool = typer.Option(False, "--json", help="Output raw JSON")):
-    """List service users in enterprise (v3 only)."""
-    if json_output:
-        os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
-    resp = service_users.list_service_users()
-    if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-        return resp
-    console.print(Panel(json.dumps(resp, indent=2), title="Service Users"))
-    return resp
+def list_service_users_cmd(
+    first: int = typer.Option(100, "--first"),
+    after: Optional[str] = typer.Option(None, "--after"),
+    include_inactive: Optional[bool] = typer.Option(None, "--include-inactive"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json", help="Output raw JSON"),
+):
+    """List service users in enterprise or organization (v3 only)."""
+    resp = service_users.list_service_users(
+        first=first, after=after, include_inactive=include_inactive, org_id=org
+    )
+    return _emit_output(resp, "Service Users", json_output)
+
+@service_user_app.command("get")
+@handle_api_error
+def get_service_user_cmd(
+    service_user_id: str,
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get service user details (v3 only)."""
+    return _emit_output(service_users.get_service_user(service_user_id), f"Service User {service_user_id}", json_output)
 
 @service_user_app.command("create-key")
 @handle_api_error
 def create_service_user_key_cmd(
     service_user_id: str = typer.Option(..., "--user-id", "-u"),
     name: str = typer.Option(..., "--name", "-n"),
+    expires_at: Optional[str] = typer.Option(None, "--expires-at"),
 ):
     """Create an API key for a service user (v3 only)."""
-    resp = service_users.create_service_user_api_key(service_user_id, name)
+    resp = service_users.create_service_user_api_key(service_user_id, name, expires_at=expires_at)
     console.print(f"[green]Service user API key created.[/green]")
     return resp
 
@@ -2222,9 +2542,10 @@ def create_service_user_key_cmd(
 def rotate_service_user_key_cmd(
     service_user_id: str = typer.Option(..., "--user-id", "-u"),
     key_id: str = typer.Option(..., "--key-id", "-k"),
+    revoke_current: Optional[bool] = typer.Option(None, "--revoke-current/--keep-current"),
 ):
     """Rotate an API key for a service user (v3 only)."""
-    resp = service_users.rotate_service_user_api_key(service_user_id, key_id)
+    resp = service_users.rotate_service_user_api_key(service_user_id, key_id, revoke_current=revoke_current)
     console.print(f"[green]Service user API key rotated.[/green]")
     return resp
 
@@ -2239,6 +2560,836 @@ def revoke_service_user_key_cmd(
         resp = service_users.revoke_service_user_api_key(service_user_id, key_id)
         console.print(f"[green]Service user API key revoked.[/green]")
         return resp
+    return None
+
+
+# --- Automations ---
+@automation_app.command("list")
+@handle_api_error
+def list_automations_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    search: Optional[str] = typer.Option(None, "--search"),
+    enabled: Optional[bool] = typer.Option(None, "--enabled/--disabled"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List organization automations (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Automations")
+    return _emit_output(
+        automations.list_automations(after=after, first=first, search=search, enabled=enabled),
+        "Automations",
+        json_output,
+    )
+
+@automation_app.command("get")
+@handle_api_error
+def get_automation_cmd(
+    automation_id: str,
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get automation details (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Automations")
+    return _emit_output(automations.get_automation(automation_id), f"Automation {automation_id}", json_output)
+
+@automation_app.command("schemas")
+@handle_api_error
+def automation_schemas_cmd(
+    security_profile_id: Optional[str] = typer.Option(None, "--security-profile-id"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get automation event schemas (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Automations")
+    return _emit_output(automations.get_automation_schemas(security_profile_id), "Automation Schemas", json_output)
+
+@automation_app.command("templates")
+@handle_api_error
+def automation_templates_cmd(
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List automation templates (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Automations")
+    return _emit_output(automations.list_automation_templates(), "Automation Templates", json_output)
+
+@automation_app.command("create")
+@handle_api_error
+def create_automation_cmd(
+    payload: str = typer.Option(..., "--payload", "-p", help="JSON string or @file path with automation body"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Create an automation from JSON payload (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Automations")
+    body = _parse_json_arg(payload, "payload")
+    return _emit_output(automations.create_automation(**body), "Automation Created", json_output)
+
+@automation_app.command("update")
+@handle_api_error
+def update_automation_cmd(
+    automation_id: str,
+    payload: str = typer.Option(..., "--payload", "-p", help="JSON string or @file path with fields to update"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Update an automation from JSON payload (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Automations")
+    body = _parse_json_arg(payload, "payload")
+    return _emit_output(automations.update_automation(automation_id, **body), f"Updated Automation {automation_id}", json_output)
+
+@automation_app.command("delete")
+@handle_api_error
+def delete_automation_cmd(automation_id: str, org: Optional[str] = typer.Option(None, "--org")):
+    """Delete an automation (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Automations")
+    if typer.confirm(f"Delete automation {automation_id}?"):
+        automations.delete_automation(automation_id)
+        console.print(f"[green]Automation {automation_id} deleted.[/green]")
+    return None
+
+
+# --- Oncall ---
+@oncall_app.command("list")
+@handle_api_error
+def list_oncall_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List oncall responders (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Oncall")
+    return _emit_output(oncall.list_responders(after=after, first=first), "Oncall Responders", json_output)
+
+@oncall_app.command("get")
+@handle_api_error
+def get_oncall_cmd(
+    responder_id: str,
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get an oncall responder (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Oncall")
+    return _emit_output(oncall.get_responder(responder_id), f"Oncall Responder {responder_id}", json_output)
+
+@oncall_app.command("schemas")
+@handle_api_error
+def oncall_schemas_cmd(org: Optional[str] = typer.Option(None, "--org"), json_output: bool = typer.Option(False, "--json")):
+    """Get oncall trigger schemas (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Oncall")
+    return _emit_output(oncall.get_oncall_schemas(), "Oncall Schemas", json_output)
+
+@oncall_app.command("create")
+@handle_api_error
+def create_oncall_cmd(
+    payload: str = typer.Option(..., "--payload", "-p", help="JSON string or @file path"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Create an oncall responder from JSON payload (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Oncall")
+    body = _parse_json_arg(payload, "payload")
+    return _emit_output(oncall.create_responder(**body), "Oncall Responder Created", json_output)
+
+@oncall_app.command("update")
+@handle_api_error
+def update_oncall_cmd(
+    responder_id: str,
+    payload: str = typer.Option(..., "--payload", "-p", help="JSON string or @file path"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Update an oncall responder from JSON payload (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Oncall")
+    body = _parse_json_arg(payload, "payload")
+    return _emit_output(oncall.update_responder(responder_id, **body), f"Updated Oncall Responder {responder_id}", json_output)
+
+@oncall_app.command("delete")
+@handle_api_error
+def delete_oncall_cmd(responder_id: str, org: Optional[str] = typer.Option(None, "--org")):
+    """Delete an oncall responder (v3 only)."""
+    if org: config.temporary_org_id = org
+    _require_v3("Oncall")
+    if typer.confirm(f"Delete responder {responder_id}?"):
+        oncall.delete_responder(responder_id)
+        console.print(f"[green]Responder {responder_id} deleted.[/green]")
+    return None
+
+
+# --- Metrics ---
+@metrics_app.command("dau")
+@handle_api_error
+def metrics_dau_cmd(
+    time_after: str = typer.Option(..., "--time-after"),
+    time_before: str = typer.Option(..., "--time-before"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get Daily Active Users metrics (v3 only)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(metrics.get_dau(time_after, time_before, enterprise=enterprise), "DAU Metrics", json_output)
+
+@metrics_app.command("wau")
+@handle_api_error
+def metrics_wau_cmd(
+    time_after: str = typer.Option(..., "--time-after"),
+    time_before: str = typer.Option(..., "--time-before"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get Weekly Active Users metrics (v3 only)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(metrics.get_wau(time_after, time_before, enterprise=enterprise), "WAU Metrics", json_output)
+
+@metrics_app.command("mau")
+@handle_api_error
+def metrics_mau_cmd(
+    time_after: str = typer.Option(..., "--time-after"),
+    time_before: str = typer.Option(..., "--time-before"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get Monthly Active Users metrics (v3 only)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(metrics.get_mau(time_after, time_before, enterprise=enterprise), "MAU Metrics", json_output)
+
+@metrics_app.command("active-users")
+@handle_api_error
+def metrics_active_users_cmd(
+    time_after: str = typer.Option(..., "--time-after"),
+    time_before: str = typer.Option(..., "--time-before"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get Active Users metrics for custom date range (v3 only)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(metrics.get_active_users(time_after, time_before, enterprise=enterprise), "Active Users", json_output)
+
+@metrics_app.command("prs")
+@handle_api_error
+def metrics_prs_cmd(
+    time_after: str = typer.Option(..., "--time-after"),
+    time_before: str = typer.Option(..., "--time-before"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get PR metrics (v3 only)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(metrics.get_pr_metrics(time_after, time_before, enterprise=enterprise), "PR Metrics", json_output)
+
+@metrics_app.command("searches")
+@handle_api_error
+def metrics_searches_cmd(
+    time_after: str = typer.Option(..., "--time-after"),
+    time_before: str = typer.Option(..., "--time-before"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get Search metrics (v3 only)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(metrics.get_search_metrics(time_after, time_before, enterprise=enterprise), "Search Metrics", json_output)
+
+@metrics_app.command("sessions")
+@handle_api_error
+def metrics_sessions_cmd(
+    time_after: str = typer.Option(..., "--time-after"),
+    time_before: str = typer.Option(..., "--time-before"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get Session metrics (v3 only)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(metrics.get_session_metrics(time_after, time_before, enterprise=enterprise), "Session Metrics", json_output)
+
+@metrics_app.command("sessions-by-category")
+@handle_api_error
+def metrics_sessions_by_category_cmd(
+    time_after: str = typer.Option(..., "--time-after"),
+    time_before: str = typer.Option(..., "--time-before"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get Enterprise Session metrics by category (v3 only)."""
+    return _emit_output(metrics.get_sessions_by_category(time_after, time_before), "Sessions By Category", json_output)
+
+@metrics_app.command("usage")
+@handle_api_error
+def metrics_usage_cmd(
+    time_after: Optional[str] = typer.Option(None, "--time-after"),
+    time_before: Optional[str] = typer.Option(None, "--time-before"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get Usage metrics (v3 only)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(
+        metrics.get_usage_metrics(time_after=time_after, time_before=time_before, enterprise=enterprise),
+        "Usage Metrics",
+        json_output,
+    )
+
+
+# --- Consumption & ACU Limits ---
+@consumption_app.command("cycles")
+@handle_api_error
+def consumption_cycles_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List enterprise consumption cycles (v3 only)."""
+    return _emit_output(consumption.list_consumption_cycles(after=after, first=first), "Consumption Cycles", json_output)
+
+@consumption_app.command("daily")
+@handle_api_error
+def consumption_daily_cmd(
+    time_after: Optional[str] = typer.Option(None, "--time-after"),
+    time_before: Optional[str] = typer.Option(None, "--time-before"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get daily ACU consumption (enterprise or org scope)."""
+    if org: config.temporary_org_id = org
+    if config.api_version == "v1":
+        return _emit_output(
+            consumption.get_enterprise_consumption(start_date=time_after, end_date=time_before),
+            "Enterprise Consumption (v1)",
+            json_output,
+        )
+    resp = (
+        consumption.get_daily_consumption_breakdown(time_before=time_before, time_after=time_after)
+        if enterprise
+        else consumption.get_org_scoped_daily_consumption(time_before=time_before, time_after=time_after)
+    )
+    return _emit_output(resp, "Daily Consumption", json_output)
+
+@consumption_app.command("acu-limits")
+@handle_api_error
+def consumption_acu_limits_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get Devin ACU limits across the enterprise (v3 only)."""
+    return _emit_output(consumption.get_acu_limits(after=after, first=first), "Devin ACU Limits", json_output)
+
+@consumption_app.command("set-acu-limit")
+@handle_api_error
+def set_org_acu_limit_cmd(
+    cycle_acu_limit: int = typer.Option(..., "--limit"),
+    org_id: str = typer.Option(..., "--org-id"),
+):
+    """Set org-level Devin cycle ACU limit (v3 only)."""
+    resp = consumption.set_org_acu_limit(org_id, cycle_acu_limit)
+    console.print(f"[green]Set cycle ACU limit for {org_id} to {cycle_acu_limit}.[/green]")
+    return resp
+
+@consumption_app.command("delete-acu-limit")
+@handle_api_error
+def delete_org_acu_limit_cmd(org_id: str = typer.Option(..., "--org-id")):
+    """Delete org-level Devin cycle ACU limit (v3 only)."""
+    resp = consumption.delete_org_acu_limit(org_id)
+    console.print(f"[green]Deleted ACU limit for {org_id}.[/green]")
+    return resp
+
+
+# --- Managed Plugins ---
+@plugins_app.command("bundles")
+@handle_api_error
+def list_plugin_bundles_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List uploaded managed plugin bundles (v3beta1)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(
+        managed_plugins.list_bundles(after=after, first=first, enterprise=enterprise),
+        "Managed Plugin Bundles",
+        json_output,
+    )
+
+@plugins_app.command("skills")
+@handle_api_error
+def list_plugin_skills_cmd(
+    bundle_id: str,
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List skills of a managed plugin bundle (v3beta1)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(
+        managed_plugins.list_bundle_skills(bundle_id, after=after, first=first, enterprise=enterprise),
+        f"Bundle {bundle_id} Skills",
+        json_output,
+    )
+
+@plugins_app.command("get-skill")
+@handle_api_error
+def get_plugin_skill_cmd(
+    bundle_id: str,
+    skill_name: str,
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get a skill from a managed plugin bundle (v3beta1)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(
+        managed_plugins.get_bundle_skill(bundle_id, skill_name, enterprise=enterprise),
+        f"Skill {skill_name}",
+        json_output,
+    )
+
+@plugins_app.command("put-skill")
+@handle_api_error
+def put_plugin_skill_cmd(
+    bundle_id: str,
+    skill_name: str,
+    content: Optional[str] = typer.Option(None, "--content", "-c", help="Skill markdown content"),
+    file: Optional[Path] = typer.Option(None, "--file", "-f", help="Read skill content from file"),
+    revision_token: Optional[str] = typer.Option(None, "--revision-token"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Create or replace a skill in a managed plugin bundle (v3beta1)."""
+    if org: config.temporary_org_id = org
+    resolved_content = file.read_text() if file else content
+    if resolved_content is None:
+        console.print("[bold red]Error:[/bold red] Provide --content or --file")
+        raise typer.Exit(1)
+    return _emit_output(
+        managed_plugins.put_bundle_skill(
+            bundle_id, skill_name, resolved_content, revision_token=revision_token, enterprise=enterprise
+        ),
+        f"Skill {skill_name} Updated",
+        json_output,
+    )
+
+@plugins_app.command("delete-skill")
+@handle_api_error
+def delete_plugin_skill_cmd(
+    bundle_id: str,
+    skill_name: str,
+    revision_token: Optional[str] = typer.Option(None, "--revision-token"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+):
+    """Delete a skill from a managed plugin bundle (v3beta1)."""
+    if org: config.temporary_org_id = org
+    if typer.confirm(f"Delete skill '{skill_name}' from bundle {bundle_id}?"):
+        resp = managed_plugins.delete_bundle_skill(
+            bundle_id, skill_name, revision_token=revision_token, enterprise=enterprise
+        )
+        console.print(f"[green]Skill '{skill_name}' deleted.[/green]")
+        return resp
+    return None
+
+@plugins_app.command("upload")
+@handle_api_error
+def upload_plugin_cmd(
+    payload: str = typer.Option(..., "--payload", help="JSON string or @file path with plugin files array"),
+    revision_token: Optional[str] = typer.Option(None, "--revision-token"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Upload or replace a managed plugin (v3beta1)."""
+    if org: config.temporary_org_id = org
+    files = _parse_json_arg(payload, "payload")
+    return _emit_output(
+        managed_plugins.upload_plugin(files, revision_token=revision_token, enterprise=enterprise),
+        "Plugin Uploaded",
+        json_output,
+    )
+
+
+# --- Security Profiles ---
+@security_profiles_app.command("list")
+@handle_api_error
+def list_security_profiles_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List security profiles (v3beta1)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(
+        security_profiles.list_security_profiles(after=after, first=first, enterprise=enterprise),
+        "Security Profiles",
+        json_output,
+    )
+
+@security_profiles_app.command("get")
+@handle_api_error
+def get_security_profile_cmd(
+    profile_id: str,
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get a security profile by ID (v3beta1)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(
+        security_profiles.get_security_profile(profile_id, enterprise=enterprise),
+        f"Security Profile {profile_id}",
+        json_output,
+    )
+
+@security_profiles_app.command("settings")
+@handle_api_error
+def get_security_profile_settings_cmd(
+    enterprise: bool = typer.Option(False, "--enterprise"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get security profile default settings (v3beta1)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(
+        security_profiles.get_security_profile_settings(enterprise=enterprise),
+        "Security Profile Settings",
+        json_output,
+    )
+
+
+# --- Review Settings ---
+@review_settings_app.command("triggers")
+@handle_api_error
+def list_review_triggers_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    kind: Optional[str] = typer.Option(None, "--kind"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List default reviewer triggers (v3beta1)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(
+        review_settings.list_default_reviewer_triggers(after=after, first=first, kind=kind),
+        "Default Reviewer Triggers",
+        json_output,
+    )
+
+@review_settings_app.command("trigger-scopes")
+@handle_api_error
+def list_review_trigger_scopes_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    search: Optional[str] = typer.Option(None, "--search"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List available Review trigger scopes (v3beta1)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(
+        review_settings.list_trigger_scopes(after=after, first=first, search=search),
+        "Review Trigger Scopes",
+        json_output,
+    )
+
+
+# --- AI Gateway ---
+@ai_gateway_app.command("metrics")
+@handle_api_error
+def ai_gateway_metrics_cmd(
+    metric: str = typer.Option(..., "--metric"),
+    time_after: str = typer.Option(..., "--time-after"),
+    time_before: str = typer.Option(..., "--time-before"),
+    interval_seconds: Optional[int] = typer.Option(None, "--interval-seconds"),
+    model: Optional[str] = typer.Option(None, "--model"),
+    aggregation: Optional[str] = typer.Option(None, "--aggregation"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Query AI Gateway metrics (v3beta1)."""
+    return _emit_output(
+        ai_gateway.query_ai_gateway_metrics(
+            metric=metric,
+            time_after=time_after,
+            time_before=time_before,
+            interval_seconds=interval_seconds,
+            model=model,
+            aggregation=aggregation,
+        ),
+        "AI Gateway Metrics",
+        json_output,
+    )
+
+@ai_gateway_app.command("models")
+@handle_api_error
+def ai_gateway_models_cmd(json_output: bool = typer.Option(False, "--json")):
+    """List AI Gateway model prices (v3beta1)."""
+    return _emit_output(ai_gateway.list_ai_gateway_models(), "AI Gateway Models", json_output)
+
+
+# --- Organization Settings ---
+@org_settings_app.command("get-default-platform")
+@handle_api_error
+def get_default_platform_cmd(
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Get organization default platform (v3beta1)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(organization_settings.get_default_platform(), "Default Platform", json_output)
+
+@org_settings_app.command("set-default-platform")
+@handle_api_error
+def set_default_platform_cmd(
+    platform: Optional[str] = typer.Option(None, "--platform"),
+    outpost_pool_id: Optional[str] = typer.Option(None, "--outpost-pool-id"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Set organization default platform (v3beta1)."""
+    if org: config.temporary_org_id = org
+    return _emit_output(
+        organization_settings.set_default_platform(platform=platform, outpost_pool_id=outpost_pool_id),
+        "Default Platform Updated",
+        json_output,
+    )
+
+
+# --- Additional Enterprise Sub-Commands ---
+@roles_app.command("list")
+@handle_api_error
+def list_roles_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List enterprise RBAC roles."""
+    return _emit_output(roles.list_roles(after=after, first=first), "Enterprise Roles", json_output)
+
+@roles_app.command("get")
+@handle_api_error
+def get_role_cmd(role_id: str, json_output: bool = typer.Option(False, "--json")):
+    """Get enterprise RBAC role details."""
+    return _emit_output(roles.get_role(role_id), f"Role {role_id}", json_output)
+
+@users_app.command("list")
+@handle_api_error
+def list_users_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    email: Optional[str] = typer.Option(None, "--email"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List enterprise or organization users."""
+    resp = (
+        members.list_org_users(org_id=org, after=after, first=first, email=email)
+        if org
+        else members.list_users(after=after, first=first, email=email)
+    )
+    return _emit_output(resp, "Users", json_output)
+
+@users_app.command("get")
+@handle_api_error
+def get_user_cmd(user_id: str, json_output: bool = typer.Option(False, "--json")):
+    """Get enterprise user details."""
+    return _emit_output(members.get_user(user_id), f"User {user_id}", json_output)
+
+@users_app.command("invite")
+@handle_api_error
+def invite_users_cmd(
+    emails: List[str] = typer.Option(..., "--email", "-e"),
+    role_id: str = typer.Option(..., "--role-id"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Invite users to the enterprise."""
+    return _emit_output(members.invite_users(emails, role_id), "Users Invited", json_output)
+
+@idp_groups_app.command("list")
+@handle_api_error
+def list_idp_groups_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List IDP group role assignments."""
+    return _emit_output(
+        idp_groups.list_idp_groups(after=after, first=first, org_id=org, org_scoped=bool(org)),
+        "IDP Groups",
+        json_output,
+    )
+
+@org_groups_app.command("get")
+@handle_api_error
+def get_org_groups_cmd(json_output: bool = typer.Option(False, "--json")):
+    """Get enterprise org groups config and limits."""
+    return _emit_output(org_groups.get_org_group_limits(), "Org Group Limits", json_output)
+
+@hypervisors_app.command("list")
+@handle_api_error
+def list_hypervisors_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    status: Optional[str] = typer.Option(None, "--status"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List enterprise hypervisors."""
+    return _emit_output(
+        hypervisors.list_hypervisors(after=after, first=first, status=status),
+        "Hypervisors",
+        json_output,
+    )
+
+@usage_policies_app.command("budgets")
+@handle_api_error
+def list_usage_budgets_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List usage policy budgets."""
+    return _emit_output(usage_policies.list_budgets(after=after, first=first), "Usage Policy Budgets", json_output)
+
+@usage_policies_app.command("tiers")
+@handle_api_error
+def list_usage_tiers_cmd(
+    budget_id: str,
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List tiers in a usage policy budget."""
+    return _emit_output(usage_policies.list_tiers(budget_id, after=after, first=first), "Usage Policy Tiers", json_output)
+
+@usage_policies_app.command("requests")
+@handle_api_error
+def list_usage_requests_cmd(
+    budget_id: str,
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    status: Optional[str] = typer.Option(None, "--status"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List limit-increase requests for a budget."""
+    return _emit_output(
+        usage_policies.list_limit_requests(budget_id, after=after, first=first, status=status),
+        "Limit Requests",
+        json_output,
+    )
+
+@devin_connect_app.command("gateways")
+@handle_api_error
+def list_devin_connect_gateways_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List Devin Connect gateways."""
+    return _emit_output(devin_connect.list_gateways(after=after, first=first), "Devin Connect Gateways", json_output)
+
+@review_billing_app.command("list")
+@handle_api_error
+def list_review_billing_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    org: Optional[str] = typer.Option(None, "--org"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List Review repository billing rules."""
+    return _emit_output(
+        review_settings.list_repo_billing_rules(after=after, first=first, org_id=org),
+        "Review Billing Rules",
+        json_output,
+    )
+
+@orgs_app.command("list")
+@handle_api_error
+def orgs_list_cmd(
+    after: Optional[str] = typer.Option(None, "--after"),
+    first: Optional[int] = typer.Option(None, "--first"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """List enterprise organizations."""
+    return _emit_output(organizations.list_organizations(after=after, first=first), "Organizations", json_output)
+
+@orgs_app.command("get")
+@handle_api_error
+def orgs_get_cmd(org_id: str, json_output: bool = typer.Option(False, "--json")):
+    """Get enterprise organization details."""
+    return _emit_output(organizations.get_organization(org_id), f"Organization {org_id}", json_output)
+
+@orgs_app.command("create")
+@handle_api_error
+def orgs_create_cmd(
+    name: str,
+    max_session_acu_limit: Optional[int] = typer.Option(None, "--max-session-acu"),
+    max_cycle_acu_limit: Optional[int] = typer.Option(None, "--max-cycle-acu"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Create an enterprise organization."""
+    return _emit_output(
+        organizations.create_organization(
+            name=name,
+            max_session_acu_limit=max_session_acu_limit,
+            max_cycle_acu_limit=max_cycle_acu_limit,
+        ),
+        "Organization Created",
+        json_output,
+    )
+
+@orgs_app.command("update")
+@handle_api_error
+def orgs_update_cmd(
+    org_id: str,
+    name: Optional[str] = typer.Option(None, "--name"),
+    max_session_acu_limit: Optional[int] = typer.Option(None, "--max-session-acu"),
+    max_cycle_acu_limit: Optional[int] = typer.Option(None, "--max-cycle-acu"),
+    json_output: bool = typer.Option(False, "--json"),
+):
+    """Update an enterprise organization."""
+    return _emit_output(
+        organizations.update_organization(
+            org_id=org_id,
+            name=name,
+            max_session_acu_limit=max_session_acu_limit,
+            max_cycle_acu_limit=max_cycle_acu_limit,
+        ),
+        f"Organization {org_id} Updated",
+        json_output,
+    )
+
+@orgs_app.command("delete")
+@handle_api_error
+def orgs_delete_cmd(org_id: str):
+    """Delete an enterprise organization."""
+    if typer.confirm(f"Delete organization {org_id}?"):
+        organizations.delete_organization(org_id)
+        console.print(f"[green]Organization {org_id} deleted.[/green]")
     return None
 
 if __name__ == "__main__":

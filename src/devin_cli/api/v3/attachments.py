@@ -1,5 +1,6 @@
-from devin_cli.api.client import client
 from pathlib import Path
+from urllib.parse import quote
+from devin_cli.api.client import client
 
 def upload_file(file_path: str):
     path = Path(file_path)
@@ -13,4 +14,4 @@ def upload_file(file_path: str):
         return client.post("attachments", files=files)
 
 def download_attachment(uuid: str, name: str):
-    return client.get(f"attachments/{uuid}/{name}")
+    return client.get(f"attachments/{uuid}/{quote(name, safe='')}")

@@ -1,5 +1,4 @@
 import json
-import pytest
 from typer.testing import CliRunner
 from devin_cli.cli import app
 from devin_cli.config import Config

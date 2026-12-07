@@ -1,6 +1,5 @@
-import pytest
 from typer.testing import CliRunner
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from devin_cli.cli import app
 from devin_cli.api.client import APIError
 

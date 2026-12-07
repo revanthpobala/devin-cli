@@ -35,6 +35,9 @@ def test_create_knowledge():
 
 @respx.mock
 def test_update_knowledge():
+    respx.get("https://api.devin.ai/v3/organizations/test_org/knowledge/notes/k_123").mock(
+        return_value=Response(200, json={"name": "old", "body": "old body", "trigger": "old_trigger"})
+    )
     route = respx.put("https://api.devin.ai/v3/organizations/test_org/knowledge/notes/k_123").mock(
         return_value=Response(200)
     )

@@ -123,7 +123,7 @@ def test_repos_status_global_flags_thread_context(tmp_path, monkeypatch):
     monkeypatch.delenv("DEVIN_ORG_ID", raising=False)
 
     route = respx.get(
-        "https://api.devin.ai/v3beta1/organizations/org-12cf-test/repositories/cigna-group/csp-inf-utils/indexing"
+        "https://api.devin.ai/v3/organizations/org-12cf-test/repositories/cigna-group/csp-inf-utils/indexing"
     ).mock(
         return_value=Response(200, json={"repo_path": "cigna-group/csp-inf-utils", "indexing_enabled": True})
     )
@@ -150,7 +150,7 @@ def test_repos_status_global_flags_equals_syntax(tmp_path, monkeypatch):
     monkeypatch.delenv("DEVIN_ORG_ID", raising=False)
 
     route = respx.get(
-        "https://api.devin.ai/v3beta1/organizations/org-equals/repositories/test-owner/test-repo/indexing"
+        "https://api.devin.ai/v3/organizations/org-equals/repositories/test-owner/test-repo/indexing"
     ).mock(
         return_value=Response(200, json={"repo_path": "test-owner/test-repo", "indexing_enabled": True})
     )
@@ -174,12 +174,12 @@ def test_repos_status_multiple_repos_threadpool_propagation(tmp_path, monkeypatc
     monkeypatch.delenv("DEVIN_ORG_ID", raising=False)
 
     r1 = respx.get(
-        "https://api.devin.ai/v3beta1/organizations/org-multi/repositories/owner/repo1/indexing"
+        "https://api.devin.ai/v3/organizations/org-multi/repositories/owner/repo1/indexing"
     ).mock(
         return_value=Response(200, json={"repo_path": "owner/repo1", "indexing_enabled": True})
     )
     r2 = respx.get(
-        "https://api.devin.ai/v3beta1/organizations/org-multi/repositories/owner/repo2/indexing"
+        "https://api.devin.ai/v3/organizations/org-multi/repositories/owner/repo2/indexing"
     ).mock(
         return_value=Response(200, json={"repo_path": "owner/repo2", "indexing_enabled": False})
     )
