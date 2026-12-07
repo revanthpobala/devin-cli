@@ -6,7 +6,7 @@ from devin_cli.config import config, APIError
 from rich.console import Console
 from typing import Optional, Any, Dict
 
-console = Console()
+console = Console(stderr=True)
 
 class BaseClient:
     def __init__(self):
@@ -150,7 +150,7 @@ class BaseClient:
 def _normalize_versioned_base_url(url: str, target_version: str) -> str:
     """Ensure a base URL ends with /{target_version} without corrupting custom enterprise domains."""
     clean = url.rstrip("/")
-    stripped = re.sub(r"/v[123]$", "", clean)
+    stripped = re.sub(r"/(?:v3beta1|v[123])$", "", clean)
     return f"{stripped}/{target_version}"
 
 
@@ -162,7 +162,7 @@ class V3Client(BaseClient):
     def _format_url(self, endpoint: str) -> str:
         endpoint = endpoint.lstrip("/")
         if endpoint.startswith("v3beta1/"):
-            base = re.sub(r"/v[123]$", "", self.BASE_URL)
+            base = re.sub(r"/(?:v3beta1|v[123])$", "", self.BASE_URL)
             url = f"{base}/{endpoint}"
             is_global_beta = endpoint == "v3beta1/ai-gateway" or endpoint.startswith("v3beta1/ai-gateway/")
             if config.org_id and not is_global_beta and "/organizations/" not in url and "/enterprise/" not in url:

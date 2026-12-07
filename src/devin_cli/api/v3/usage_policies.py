@@ -1,4 +1,5 @@
 from typing import Optional
+from urllib.parse import quote
 from devin_cli.api.client import clean_params, client, require_org_id
 
 
@@ -149,20 +150,20 @@ def list_idp_group_tier_mappings(
 
 def get_idp_group_tier_mapping(budget_id: str, idp_group_name: str):
     """Get an IdP group's tier mapping for a budget."""
-    return client.get(f"enterprise/usage-policies/budgets/{budget_id}/idp-groups/{idp_group_name}")
+    return client.get(f"enterprise/usage-policies/budgets/{budget_id}/idp-groups/{quote(idp_group_name, safe='')}")
 
 
 def map_idp_group_to_tier(budget_id: str, idp_group_name: str, tier_id: str):
     """Map an IdP group to a tier."""
     return client.put(
-        f"enterprise/usage-policies/budgets/{budget_id}/idp-groups/{idp_group_name}",
+        f"enterprise/usage-policies/budgets/{budget_id}/idp-groups/{quote(idp_group_name, safe='')}",
         json={"tier_id": tier_id},
     )
 
 
 def unmap_idp_group_from_tier(budget_id: str, idp_group_name: str):
     """Unmap an IdP group from its tier."""
-    return client.delete(f"enterprise/usage-policies/budgets/{budget_id}/idp-groups/{idp_group_name}")
+    return client.delete(f"enterprise/usage-policies/budgets/{budget_id}/idp-groups/{quote(idp_group_name, safe='')}")
 
 
 def get_user_usage_policy(budget_id: str, user_id: str):

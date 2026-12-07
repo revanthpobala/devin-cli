@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2026-12-07
+### Fixed
+- **Flat CLI Aliases (`attach`, `messages`, `get-session`, `history`, `update-playbook`, `delete-playbook`)**:
+  - Fixed `NameError` in `devin attach` by adding the missing `--force` option.
+  - Updated `devin messages` to read v3 `"items"` responses in addition to v1 `"messages"`.
+  - Updated `devin get-session` to use `_extract_session_status()` so v3 `status` renders properly.
+  - Removed unreachable duplicate `return` in `devin history`.
+  - Marked `devin update-playbook` and `devin delete-playbook` CLI help strings as `[Deprecated -> plugins]`.
+- **`attachments` Command Group & Download Handling**:
+  - Registered `attachment_app` under `devin attachments` so `devin attachments upload` and `devin attachments download` are reachable from the CLI.
+  - Fixed `devin attachments download` to write text (`str`) responses with `write_text()` instead of raising `TypeError` in `write_bytes()`.
+- **Secrets Listing (`secrets list`, `list-secrets`)**: Updated table rows to display v3 `secret_id` and `key` fields with `id`/`name` fallback.
+- **Playbooks Partial Update (`playbooks.update_playbook`, `playbooks.update_enterprise_playbook`)**: Made `title` optional in `update_playbook` and backfilled missing `title` or `body` from `GET` so partial updates like `devin update-playbook <id> --body ...` succeed.
+- **v1 Session Creation (`sessions create`, `create-session`, `attach`)**: Avoided passing v3-only keyword arguments (`devin_mode`, `platform`, `resumable`, `structured_output_required`, `memory_enabled`) to `v1.sessions.create_session()` on v1 profiles.
+- **Session Cost (`sessions cost`)**: Used `_extract_session_status()` so v3 session `status` renders properly instead of `null`, and routed no-arg `devin sessions cost` on v1 profiles to `consumption.get_enterprise_consumption()`.
+- **Global & Per-Command `--json` Output + v3 Message/Knowledge Keys**:
+  - Replaced `console.print(json.dumps(...))` with raw `print(json.dumps(...))` across `--json` outputs and quieted Rich console inside `handle_api_error`, preventing line-wrapping newlines inside long URLs and bracket markup stripping.
+  - Tracked nested `@handle_api_error` depth and returned results from `create-session`, `attach`, `watch`, and `history`, fixing empty stdout on `devin --json create-session` / `attach` / `history`.
+  - Stopped setting `DEVIN_OUTPUT_FORMAT=json` at import time when subcommand `--json` appears in `sys.argv`, routed client TLS warnings in `client.py` to `stderr`, and emitted JSON for `--json --version`.
+  - Updated `sessions messages` (`list_messages_cmd`) and `messages` to read v3 `"items"` / `"source"` fields, and `knowledge list` / `list-knowledge` / `knowledge create` to read v3 `"items"` and `"note_id"`.
+- **v1 Knowledge Lookup, URL Path Encoding & Base URL / v3 Guards**:
+  - Updated `v1.knowledge.get_knowledge()` to resolve notes by scanning `GET /v1/knowledge` (matching live `v1-openapi.yaml`, which has no `GET /v1/knowledge/{note_id}`).
+  - URL-encoded special path segments in `repositories` (`branch_name`, `repository_path`), `tags` (`tag`), `managed_plugins` (`skill_name`), `idp_groups` (`idp_group_name`), and `usage_policies` (`idp_group_name`).
+  - Normalized `/v3beta1` suffixes in `_normalize_versioned_base_url()`, `V3Client._format_url()`, and `devin configure`, validated `v1`/`v3` API versions in `configure`, reloaded stale config files in `Config.save_prompt_hash()`, and guarded v3-only `consumption` subcommands on `v1` profiles.
+- **Documentation (`README.md`)**: Marked `devin update-playbook` and `devin delete-playbook` as deprecated in favor of `devin plugins`, and clarified `devin list-knowledge` status for Skills-migrated accounts.
+
 ## [1.6.0] - 2026-12-06
 ### Added
 - **Full Devin API v3 & v1 Endpoint Parity (222 v3 paths / 331 operations, 14 v1 paths / 22 operations)**:

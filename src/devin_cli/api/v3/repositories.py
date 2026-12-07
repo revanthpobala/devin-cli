@@ -1,4 +1,5 @@
 from typing import Any, Dict, List, Optional, Union
+from urllib.parse import quote
 from devin_cli.api.client import clean_params, client, require_org_id
 
 
@@ -37,7 +38,7 @@ def list_indexed_repositories(
 
 def get_indexing_status(repository_path: str):
     """Get indexing status for a repository (owner/repo)."""
-    return client.get(f"repositories/{repository_path}/indexing")
+    return client.get(f"repositories/{quote(repository_path, safe='/')}/indexing")
 
 
 def index_repository(
@@ -48,7 +49,7 @@ def index_repository(
     """Index a single repository and optional branches."""
     branches = branch_names or ([branch_name] if branch_name else None)
     data = clean_params(branch_names=branches)
-    return client.put(f"repositories/{repository_path}/indexing", json=data or None)
+    return client.put(f"repositories/{quote(repository_path, safe='/')}/indexing", json=data or None)
 
 
 def index_repositories_bulk(repositories: List[Union[str, Dict[str, Any]]]):
@@ -62,12 +63,14 @@ def index_repositories_bulk(repositories: List[Union[str, Dict[str, Any]]]):
 
 def remove_from_indexing(repository_path: str):
     """Remove a repository from indexing."""
-    return client.delete(f"repositories/{repository_path}/indexing")
+    return client.delete(f"repositories/{quote(repository_path, safe='/')}/indexing")
 
 
 def remove_branch_from_indexing(repository_path: str, branch_name: str):
     """Remove a single branch from repository indexing."""
-    return client.delete(f"repositories/{repository_path}/indexing/branches/{branch_name}")
+    return client.delete(
+        f"repositories/{quote(repository_path, safe='/')}/indexing/branches/{quote(branch_name, safe='')}"
+    )
 
 
 def remove_from_indexing_bulk(repository_paths: List[str]):

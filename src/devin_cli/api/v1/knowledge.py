@@ -1,4 +1,5 @@
 from devin_cli.api.client import client
+from devin_cli.config import APIError
 
 def list_knowledge():
     return client.get("knowledge")
@@ -57,7 +58,13 @@ def update_knowledge(
     return client.put(f"knowledge/{knowledge_id}", json=data)
 
 def get_knowledge(knowledge_id: str):
-    return client.get(f"knowledge/{knowledge_id}")
+    """Fetch a single v1 knowledge note by scanning GET /v1/knowledge."""
+    resp = list_knowledge()
+    notes = resp.get("knowledge", []) if isinstance(resp, dict) else []
+    for note in notes:
+        if isinstance(note, dict) and (note.get("id") == knowledge_id or note.get("note_id") == knowledge_id):
+            return note
+    raise APIError(f"Knowledge note '{knowledge_id}' not found.", 404)
 
 def delete_knowledge(knowledge_id: str):
     return client.delete(f"knowledge/{knowledge_id}")

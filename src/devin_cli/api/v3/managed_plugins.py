@@ -1,4 +1,5 @@
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 from devin_cli.api.client import clean_params, client
 
 
@@ -33,7 +34,7 @@ def list_bundle_skills(
 def get_bundle_skill(bundle_id: str, skill_name: str, enterprise: bool = False):
     """Get a skill of an uploaded managed plugin bundle."""
     return client.get(
-        f"{_plugins_prefix(enterprise)}/managed-plugins/bundles/{bundle_id}/skills/{skill_name}"
+        f"{_plugins_prefix(enterprise)}/managed-plugins/bundles/{bundle_id}/skills/{quote(skill_name, safe='')}"
     )
 
 
@@ -47,7 +48,7 @@ def put_bundle_skill(
     """Create or replace a skill of an uploaded managed plugin bundle."""
     data = clean_params(content=content, revision_token=revision_token)
     return client.put(
-        f"{_plugins_prefix(enterprise)}/managed-plugins/bundles/{bundle_id}/skills/{skill_name}",
+        f"{_plugins_prefix(enterprise)}/managed-plugins/bundles/{bundle_id}/skills/{quote(skill_name, safe='')}",
         json=data,
     )
 
@@ -61,7 +62,7 @@ def delete_bundle_skill(
     """Delete a skill of an uploaded managed plugin bundle."""
     params = clean_params(revision_token=revision_token)
     return client.delete(
-        f"{_plugins_prefix(enterprise)}/managed-plugins/bundles/{bundle_id}/skills/{skill_name}",
+        f"{_plugins_prefix(enterprise)}/managed-plugins/bundles/{bundle_id}/skills/{quote(skill_name, safe='')}",
         params=params or None,
     )
 

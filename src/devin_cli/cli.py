@@ -5,7 +5,6 @@ import sys
 # Suppress urllib3 warnings early for clean JSON output
 if "--json" in sys.argv or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
     warnings.filterwarnings("ignore")
-    os.environ["DEVIN_OUTPUT_FORMAT"] = "json"
 
 import typer
 import time
@@ -43,7 +42,7 @@ except Exception:
     try:
         __version__ = importlib.metadata.version("devin-cli")
     except importlib.metadata.PackageNotFoundError:
-        __version__ = "1.6.0"
+        __version__ = "1.6.1"
 
 # Early CLI flag detection for accurate menus, config loading, and mode setup
 def _extract_cli_arg(flags: list, before_subcommand_only: bool = False) -> Optional[str]:
@@ -138,6 +137,7 @@ app.add_typer(knowledge_app, name="knowledge", help="Manage knowledge notes")
 app.add_typer(playbook_app, name="playbooks", help="[Deprecated -> plugins] Manage team playbooks")
 app.add_typer(secret_app, name="secrets", help="Manage organization secrets")
 app.add_typer(schedule_app, name="schedules", help="[Deprecated -> automations] Manage session schedules")
+app.add_typer(attachment_app, name="attachments", help="Manage session attachments")
 app.add_typer(repo_app, name="repos", help="Manage organization repositories")
 app.add_typer(pr_review_app, name="pr-reviews", help="Manage Devin PR reviews")
 app.add_typer(pr_review_app, name="pr", hidden=True)
@@ -165,6 +165,7 @@ ASCII_LOGO = r"""
 """
 
 _JSON_SET_BY_CLI = False
+_JSON_WRAPPER_DEPTH = 0
 
 
 @app.callback(invoke_without_command=True)
@@ -200,7 +201,10 @@ def main(
         _JSON_SET_BY_CLI = False
         
     if version:
-        console.print(f"devin CLI version: {__version__}")
+        if json_format or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
+            print(json.dumps({"version": __version__}, indent=2))
+        else:
+            console.print(f"devin CLI version: {__version__}")
         raise typer.Exit()
         
     if eff_config_file:
@@ -217,30 +221,39 @@ def main(
     if eff_api_version:
         config.runtime.api_version = eff_api_version
         
-    if ctx.invoked_subcommand is None:
+    if ctx.invoked_subcommand is None and not json_format:
         console.print(ASCII_LOGO)
 
 def handle_api_error(func):
     """Decorator to handle API errors gracefully."""
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
+        global _JSON_WRAPPER_DEPTH
+        is_json = os.environ.get("DEVIN_OUTPUT_FORMAT") == "json"
+        is_outer = _JSON_WRAPPER_DEPTH == 0
         original_print = console.print
+        original_quiet = console.quiet
+        _JSON_WRAPPER_DEPTH += 1
         try:
-            if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
+            if is_json and is_outer:
+                console.quiet = True
                 console.print = lambda *a, **k: None
 
             result = func(*args, **kwargs)
-            
-            if os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
+
+            if is_json and is_outer:
+                console.quiet = original_quiet
                 console.print = original_print
                 if result is not None:
-                    console.print(json.dumps(result, indent=2))
-                    
+                    print(json.dumps(result, indent=2))
+
             return result
         except BaseException as e:
-            is_json = os.environ.get("DEVIN_OUTPUT_FORMAT") == "json"
-            if is_json:
+            if is_json and is_outer:
+                console.quiet = original_quiet
                 console.print = original_print
+            if not is_outer:
+                raise
             if isinstance(e, typer.Exit):
                 raise e
             elif isinstance(e, httpx.RequestError):
@@ -266,7 +279,12 @@ def handle_api_error(func):
                 else:
                     console.print(f"[bold red]Error:[/bold red] {e}")
                 raise typer.Exit(1)
-            
+        finally:
+            _JSON_WRAPPER_DEPTH -= 1
+            if is_json and is_outer:
+                console.quiet = original_quiet
+                console.print = original_print
+
     return wrapper
 
 def get_current_session_id():
@@ -364,10 +382,14 @@ def configure(
             console.print("[bold red]Aborted.[/bold red]")
             raise typer.Exit(1)
 
+    if final_api_version not in ("v1", "v3"):
+        console.print(f"[bold red]Error:[/bold red] Invalid API version '{final_api_version}'. Expected 'v3' or 'v1'.")
+        raise typer.Exit(1)
+
     if not (final_token.startswith("apk_") or final_token.startswith("cog_")):
         console.print("[bold yellow]Warning:[/bold yellow] Token format might be outdated. v3 tokens usually start with 'apk_' or 'cog_'.")
 
-    stripped_base = re.sub(r"/v[123]$", "", final_base_url.rstrip("/"))
+    stripped_base = re.sub(r"/(?:v3beta1|v[123])$", "", final_base_url.rstrip("/"))
     final_base_url = f"{stripped_base}/{final_api_version}"
 
     config.api_token = final_token
@@ -499,13 +521,9 @@ def create_session_cmd(
             raise typer.Exit()
 
     with console.status("[bold green]Creating session...[/bold green]"):
-        resp = sessions.create_session(
+        common_kwargs = dict(
             prompt=prompt_text,
             title=title,
-            devin_mode=devin_mode,
-            platform=platform,
-            resumable=resumable,
-            structured_output_required=structured_output_required,
             max_acu_limit=max_acu,
             advanced_mode=advanced_mode,
             playbook_id=playbook_id,
@@ -520,8 +538,18 @@ def create_session_cmd(
             create_as_user_id=create_as_user_id,
             bypass_approval=bypass_approval,
             structured_output_schema=structured_output_schema,
-            memory_enabled=memory_enabled,
         )
+        if api_ver == "v1":
+            resp = sessions.create_session(**common_kwargs)
+        else:
+            resp = sessions.create_session(
+                **common_kwargs,
+                devin_mode=devin_mode,
+                platform=platform,
+                resumable=resumable,
+                structured_output_required=structured_output_required,
+                memory_enabled=memory_enabled,
+            )
         sid = resp.get("session_id")
 
         if "advanced_mode_url" in resp:
@@ -623,7 +651,7 @@ def list_sessions_cmd(
 
     if json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
         if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
-            console.print(json.dumps(final_resp, indent=2))
+            print(json.dumps(final_resp, indent=2))
         return final_resp
     else:
         table = Table(title="Devin Sessions" + (f" ({total} total)" if total is not None else ""))
@@ -665,7 +693,7 @@ def get_session_cmd(
     
     if json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
         if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
-            console.print(json.dumps(resp, indent=2))
+            print(json.dumps(resp, indent=2))
         return resp
         
     console.print(Panel(json.dumps(resp, indent=2), title=f"Session {sid}"))
@@ -686,7 +714,7 @@ def session_insights_cmd(
     
     if json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
         if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
-            console.print(json.dumps(resp, indent=2))
+            print(json.dumps(resp, indent=2))
         return resp
         
     if isinstance(resp, dict) and "error" in resp:
@@ -734,9 +762,10 @@ def session_cost_cmd(
             cons_resp = None
 
         acus = resp.get("acus_consumed") or resp.get("acu_used")
+        sess_status, _ = _extract_session_status(resp)
         cost_data = {
             "session_id": resp.get("session_id"),
-            "status": resp.get("status_enum"),
+            "status": sess_status,
             "acus_consumed": acus,
         }
         
@@ -745,7 +774,7 @@ def session_cost_cmd(
 
         if is_json:
             if not os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-                console.print(json.dumps(cost_data, indent=2))
+                print(json.dumps(cost_data, indent=2))
             return cost_data
 
         console.print(Panel(json.dumps(cost_data, indent=2), title=f"Session Cost: {session_id}"))
@@ -753,10 +782,14 @@ def session_cost_cmd(
             console.print("[yellow]ACU data unavailable — this may be a v1 API session or a service token without cost visibility.[/yellow]")
         return cost_data
     else:
-        resp = consumption.get_daily_consumption_breakdown()
+        resp = (
+            consumption.get_enterprise_consumption()
+            if config.api_version == "v1"
+            else consumption.get_daily_consumption_breakdown()
+        )
         if is_json:
             if not os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-                console.print(json.dumps(resp, indent=2))
+                print(json.dumps(resp, indent=2))
             return resp
             
         console.print(Panel(json.dumps(resp, indent=2), title="Daily Consumption"))
@@ -819,7 +852,7 @@ def list_messages_cmd(
             kwargs["offset"] = current_offset
             
         resp = sessions.get_session_messages(sid, **kwargs)
-        page_msgs = resp.get("messages", [])
+        page_msgs = resp.get("items", resp.get("messages", []))
         msgs.extend(page_msgs)
         
         if config.api_version == "v3":
@@ -845,11 +878,11 @@ def list_messages_cmd(
         
     if is_json:
         if not os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-            console.print(json.dumps(final_resp if all_pages or next_cursor else msgs, indent=2))
+            print(json.dumps(final_resp if all_pages or next_cursor else msgs, indent=2))
         return final_resp if all_pages or next_cursor else resp
         
     for m in msgs:
-        role = m.get("role", "unknown")
+        role = m.get("role") or m.get("source") or m.get("origin") or "unknown"
         content = m.get("message", "") or m.get("content", "")
         console.print(f"[bold cyan]{role}:[/bold cyan] {content}")
         console.print("---")
@@ -937,7 +970,7 @@ def get_session_attachments_cmd(
     
     if json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
         if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
-            console.print(json.dumps(resp, indent=2))
+            print(json.dumps(resp, indent=2))
         return resp
         
     console.print(Panel(json.dumps(resp, indent=2), title=f"Attachments for {sid}"))
@@ -961,7 +994,7 @@ def get_session_tags_cmd(
     
     if json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
         if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
-            console.print(json.dumps(resp, indent=2))
+            print(json.dumps(resp, indent=2))
         return resp
         
     console.print(Panel(json.dumps(resp, indent=2), title=f"Tags for {sid}"))
@@ -1065,12 +1098,12 @@ def list_knowledge_cmd(org: Optional[str] = typer.Option(None, "--org")):
     """List knowledge notes."""
     if org: config.temporary_org_id = org
     resp = knowledge.list_knowledge()
-    items = resp.get("notes", resp.get("knowledge", []))
+    items = resp.get("items", resp.get("notes", resp.get("knowledge", [])))
     table = Table(title="Knowledge Base")
     table.add_column("ID", style="cyan")
     table.add_column("Name")
     for item in items:
-        table.add_row(item.get("id"), item.get("title") or item.get("name"))
+        table.add_row(item.get("note_id") or item.get("id") or "", item.get("title") or item.get("name") or "")
     console.print(table)
 
     return resp
@@ -1085,7 +1118,7 @@ def create_knowledge_cmd(
     """Create a knowledge note."""
     if org: config.temporary_org_id = org
     resp = knowledge.create_knowledge(title=title, body=body, trigger=trigger)
-    console.print(f"[green]Created note:[/green] {resp.get('id')}")
+    console.print(f"[green]Created note:[/green] {resp.get('note_id') or resp.get('id')}")
     
     return resp
     
@@ -1129,8 +1162,10 @@ def list_playbooks_cmd(
     items = resp.get("items", []) if isinstance(resp, dict) else resp
     
     if json_output:
-        console.print(json.dumps(items, indent=2))
-        return
+        if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
+            print(json.dumps(items, indent=2))
+            return None
+        return resp
 
     table = Table(title="Playbooks")
     table.add_column("ID", style="cyan", no_wrap=True)
@@ -1215,14 +1250,16 @@ def list_secrets_cmd(
         console.print(f"[yellow]Unexpected response format: {type(resp).__name__}[/yellow]")
         items = []
     if json_output:
-        console.print(json.dumps(items, indent=2))
-        return
+        if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
+            print(json.dumps(items, indent=2))
+            return None
+        return resp
     table = Table(title="Secrets")
     table.add_column("ID", style="cyan")
     table.add_column("Name")
     for item in items:
         if isinstance(item, dict):
-            table.add_row(item.get("id"), item.get("name"))
+            table.add_row(item.get("secret_id") or item.get("id", ""), item.get("key") or item.get("name", ""))
     console.print(table)
     return resp
 
@@ -1537,7 +1574,7 @@ def status_repo_cmd(
     is_json = json_output or os.environ.get("DEVIN_OUTPUT_FORMAT") == "json"
     if is_json:
         if not os.environ.get("DEVIN_OUTPUT_FORMAT") == "json":
-            console.print(json.dumps(final_result, indent=2))
+            print(json.dumps(final_result, indent=2))
         return final_result
             
     if len(paths) == 1:
@@ -1618,7 +1655,10 @@ def download_attachment_cmd(
     if org: config.temporary_org_id = org
     content = attachments.download_attachment(uuid, name)
     out_path = output or Path(name)
-    out_path.write_bytes(content)
+    if isinstance(content, str):
+        out_path.write_text(content)
+    else:
+        out_path.write_bytes(content)
     console.print(f"[green]Downloaded to:[/green] {out_path}")
 
     return None
@@ -1754,8 +1794,7 @@ def watch_cmd(
     interval: int = typer.Option(3, "--interval", "-i"),
 ):
     """Alias for: devin sessions watch"""
-    watch_session_cmd(session_id=session_id, interval=interval, org=None)
-    return None
+    return watch_session_cmd(session_id=session_id, interval=interval, org=None)
 
 @app.command("message")
 @handle_api_error
@@ -1802,8 +1841,10 @@ def list_sessions_top_cmd(
     resp = sessions.list_sessions(limit=limit)
     sess_list = resp.get("items", resp.get("sessions", []))
     if json_output:
-        console.print(json.dumps(sess_list, indent=2))
-        return
+        if os.environ.get("DEVIN_OUTPUT_FORMAT") != "json":
+            print(json.dumps(sess_list, indent=2))
+            return None
+        return resp
     table = Table(title="Devin Sessions")
     table.add_column("ID", style="cyan")
     table.add_column("Status", style="magenta")
@@ -1827,14 +1868,13 @@ def create_session_top_cmd(
     force: bool = typer.Option(False, "--force"),
 ):
     """Create a new session (alias for: devin sessions create)."""
-    create_session_cmd(prompt=prompt, file=None, title=title, devin_mode=devin_mode, platform=platform,
+    return create_session_cmd(prompt=prompt, file=None, title=title, devin_mode=devin_mode, platform=platform,
                        resumable=resumable, org=None, max_acu=None,
                        advanced_mode=None, playbook_id=None, child_playbook_id=None,
                        tags=None, repos=None, knowledge_ids=None, secret_ids=None,
                        session_secrets_raw=None, session_links=None, attachment_urls=None, create_as_user_id=None,
                        bypass_approval=False, structured_output_schema=None,
                        structured_output_required=None, memory_enabled=None, force=force, wait=wait, interval=interval)
-    return None
 
 @app.command("upload")
 @handle_api_error
@@ -1849,12 +1889,12 @@ def upload_cmd(path: Path = typer.Argument(..., help="File to upload")):
 def list_knowledge_top_cmd():
     """List knowledge notes (alias for: devin knowledge list)."""
     resp = knowledge.list_knowledge()
-    items = resp.get("notes", resp.get("knowledge", []))
+    items = resp.get("items", resp.get("notes", resp.get("knowledge", [])))
     table = Table(title="Knowledge Base")
     table.add_column("ID", style="cyan")
     table.add_column("Title")
     for item in items:
-        table.add_row(item.get("id"), item.get("title") or item.get("name"))
+        table.add_row(item.get("note_id") or item.get("id") or "", item.get("title") or item.get("name") or "")
     console.print(table)
 
     return resp
@@ -1874,13 +1914,12 @@ def attach_cmd(
     url = upload_resp.strip('"') if isinstance(upload_resp, str) else str(upload_resp)
     console.print(f"[green]Uploaded:[/green] {url}")
     full_prompt = f"{prompt}\n\nATTACHMENT: \"{url}\""
-    create_session_cmd(prompt=full_prompt, file=None, title=title, devin_mode=None, platform=None,
+    return create_session_cmd(prompt=full_prompt, file=None, title=title, devin_mode=None, platform=None,
                        resumable=None, org=None, max_acu=None, advanced_mode=None, playbook_id=None,
                        child_playbook_id=None, tags=None, repos=None, knowledge_ids=None, secret_ids=None,
                        session_secrets_raw=None, session_links=None, attachment_urls=None, create_as_user_id=None,
                        bypass_approval=False, structured_output_schema=None,
                        structured_output_required=None, memory_enabled=None, force=force, wait=wait, interval=interval)
-    return None
 
 @app.command("update-tags")
 @handle_api_error
@@ -1896,6 +1935,7 @@ def update_tags_cmd(
     return None
 
 @app.command("history")
+@handle_api_error
 def history_cmd():
     """Show the locally cached current session ID."""
     sid = config.current_session_id
@@ -1917,7 +1957,7 @@ def messages_cmd(
     console.print(f"[bold]Conversation for Session {sid}[/bold]")
     console.print("─" * 40)
     for m in msgs:
-        role = m.get("role", "unknown")
+        role = m.get("role") or m.get("source") or m.get("origin") or "unknown"
         content = m.get("message", "") or m.get("content", "")
         console.print(f"[bold cyan]{role}:[/bold cyan] {content}")
 
@@ -1938,7 +1978,7 @@ def get_session_top_cmd(
         f"Created: {resp.get('created_at')}",
         title=f"Session {sid}"
     ))
-    if "structured_output" in resp:
+    if resp.get("structured_output"):
         console.print("[bold]Structured Output:[/bold]")
         console.print(json.dumps(resp["structured_output"], indent=2))
         
@@ -1973,7 +2013,7 @@ def update_playbook_top_cmd(
     body: Optional[str] = typer.Option(None, "--body"),
     macro: Optional[str] = typer.Option(None, "--macro"),
 ):
-    """Update an existing playbook."""
+    """[Deprecated -> plugins] Update an existing playbook."""
     data: dict = {}
     if title is not None:
         data["title"] = title
@@ -1991,7 +2031,7 @@ def update_playbook_top_cmd(
 @app.command("delete-playbook")
 @handle_api_error
 def delete_playbook_top_cmd(playbook_id: str = typer.Argument(...)):
-    """Delete a playbook."""
+    """[Deprecated -> plugins] Delete a playbook."""
     if typer.confirm(f"Delete playbook {playbook_id}?"):
         playbooks.delete_playbook(playbook_id)
         console.print(f"[green]Playbook {playbook_id} deleted.[/green]")
@@ -2008,7 +2048,7 @@ def list_secrets_top_cmd():
     table.add_column("Name")
     for item in items:
         if isinstance(item, dict):
-            table.add_row(item.get("id", ""), item.get("name", ""))
+            table.add_row(item.get("secret_id") or item.get("id", ""), item.get("key") or item.get("name", ""))
     console.print(table)
 
     return resp
@@ -2859,6 +2899,7 @@ def consumption_cycles_cmd(
     json_output: bool = typer.Option(False, "--json"),
 ):
     """List enterprise consumption cycles (v3 only)."""
+    _require_v3("Consumption cycles")
     return _emit_output(consumption.list_consumption_cycles(after=after, first=first), "Consumption Cycles", json_output)
 
 @consumption_app.command("daily")
@@ -2893,6 +2934,7 @@ def consumption_acu_limits_cmd(
     json_output: bool = typer.Option(False, "--json"),
 ):
     """Get Devin ACU limits across the enterprise (v3 only)."""
+    _require_v3("Consumption ACU limits")
     return _emit_output(consumption.get_acu_limits(after=after, first=first), "Devin ACU Limits", json_output)
 
 @consumption_app.command("set-acu-limit")
@@ -2902,6 +2944,7 @@ def set_org_acu_limit_cmd(
     org_id: str = typer.Option(..., "--org-id"),
 ):
     """Set org-level Devin cycle ACU limit (v3 only)."""
+    _require_v3("Consumption ACU limits")
     resp = consumption.set_org_acu_limit(org_id, cycle_acu_limit)
     console.print(f"[green]Set cycle ACU limit for {org_id} to {cycle_acu_limit}.[/green]")
     return resp
@@ -2910,6 +2953,7 @@ def set_org_acu_limit_cmd(
 @handle_api_error
 def delete_org_acu_limit_cmd(org_id: str = typer.Option(..., "--org-id")):
     """Delete org-level Devin cycle ACU limit (v3 only)."""
+    _require_v3("Consumption ACU limits")
     resp = consumption.delete_org_acu_limit(org_id)
     console.print(f"[green]Deleted ACU limit for {org_id}.[/green]")
     return resp

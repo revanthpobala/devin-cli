@@ -1,4 +1,5 @@
 from typing import List, Optional
+from urllib.parse import quote
 from devin_cli.api.client import clean_params, client, require_org_id
 
 
@@ -24,7 +25,7 @@ def register_account_idp_groups(idp_group_names: List[str]):
 
 def delete_account_idp_group(idp_group_name: str):
     """Delete an account-level IDP group."""
-    return client.delete(f"enterprise/idp-groups/{idp_group_name}")
+    return client.delete(f"enterprise/idp-groups/{quote(idp_group_name, safe='')}")
 
 
 # --- Enterprise & Org IDP Group Role Assignments ---
@@ -47,7 +48,7 @@ def get_idp_group(
     org_scoped: bool = False,
 ):
     """Get an IDP group role assignment (enterprise or organization)."""
-    return client.get(f"{_members_idp_base(org_id, org_scoped)}/{idp_group_name}")
+    return client.get(f"{_members_idp_base(org_id, org_scoped)}/{quote(idp_group_name, safe='')}")
 
 
 def assign_idp_group(
@@ -58,7 +59,7 @@ def assign_idp_group(
 ):
     """Assign an IDP group to a role (enterprise or organization)."""
     return client.post(
-        f"{_members_idp_base(org_id, org_scoped)}/{idp_group_name}",
+        f"{_members_idp_base(org_id, org_scoped)}/{quote(idp_group_name, safe='')}",
         json={"role_id": role_id},
     )
 
@@ -71,7 +72,7 @@ def update_idp_group(
 ):
     """Update an IDP group's role assignment (enterprise or organization)."""
     return client.patch(
-        f"{_members_idp_base(org_id, org_scoped)}/{idp_group_name}",
+        f"{_members_idp_base(org_id, org_scoped)}/{quote(idp_group_name, safe='')}",
         json={"role_id": role_id},
     )
 
@@ -82,4 +83,4 @@ def delete_idp_group(
     org_scoped: bool = False,
 ):
     """Remove an IDP group role assignment (enterprise or organization)."""
-    return client.delete(f"{_members_idp_base(org_id, org_scoped)}/{idp_group_name}")
+    return client.delete(f"{_members_idp_base(org_id, org_scoped)}/{quote(idp_group_name, safe='')}")

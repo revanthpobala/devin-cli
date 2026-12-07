@@ -21,14 +21,17 @@ def _playbook_payload(
 def _update_playbook_impl(
     prefix: str,
     playbook_id: str,
-    title: str,
+    title: Optional[str] = None,
     body: Optional[str] = None,
     macro: Optional[str] = None,
     structured_output_schema: Optional[Any] = None,
 ):
-    if body is None:
+    if title is None or body is None:
         existing = client.get(f"{prefix}/{playbook_id}")
-        body = existing.get("body", "")
+        if title is None:
+            title = existing.get("title", "")
+        if body is None:
+            body = existing.get("body", "")
         if macro is None:
             macro = existing.get("macro")
         if structured_output_schema is None:
@@ -68,7 +71,7 @@ def get_playbook(playbook_id: str):
 
 def update_playbook(
     playbook_id: str,
-    title: str,
+    title: Optional[str] = None,
     body: Optional[str] = None,
     macro: Optional[str] = None,
     structured_output_schema: Optional[Any] = None,
@@ -109,7 +112,7 @@ def get_enterprise_playbook(playbook_id: str):
 
 def update_enterprise_playbook(
     playbook_id: str,
-    title: str,
+    title: Optional[str] = None,
     body: Optional[str] = None,
     macro: Optional[str] = None,
     structured_output_schema: Optional[Any] = None,

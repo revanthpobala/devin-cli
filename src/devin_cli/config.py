@@ -245,6 +245,8 @@ class Config:
         return self._get_profile_data().get("prompt_hashes", {}).get(prompt_hash)
 
     def save_prompt_hash(self, prompt_hash: str, session_id: str):
+        if self._loaded_file != self.config_file:
+            self._load()
         profile_name = self.active_profile
         if "profiles" not in self._data:
             self._data["profiles"] = {}

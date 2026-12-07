@@ -407,3 +407,224 @@ def test_v3_status_detail_problemdetail_and_attachment_encoding():
     )
     assert attachments.download_attachment("uuid1", "my report #1.pdf") == b"pdf"
     assert r_att.called
+
+
+@respx.mock
+def test_flat_aliases_messages_get_session_and_attach(tmp_path):
+    respx.get("https://api.devin.ai/v3/organizations/org_test/sessions/s1/messages").mock(
+        return_value=Response(200, json={"items": [{"role": "devin", "message": "done"}]})
+    )
+    res_msgs = runner.invoke(app, ["--token", "cog_t", "--org", "org_test", "messages", "s1"])
+    assert res_msgs.exit_code == 0
+    assert "done" in res_msgs.stdout
+
+    respx.get("https://api.devin.ai/v3/organizations/org_test/sessions/s1").mock(
+        return_value=Response(200, json={"session_id": "s1", "status": "exit", "url": "https://app.devin.ai/s1"})
+    )
+    res_get = runner.invoke(app, ["--token", "cog_t", "--org", "org_test", "get-session", "s1"])
+    assert res_get.exit_code == 0
+    assert "exit" in res_get.stdout
+
+    f = tmp_path / "ctx.txt"
+    f.write_text("ctx")
+    respx.post("https://api.devin.ai/v3/organizations/org_test/attachments").mock(
+        return_value=Response(200, json="https://app.devin.ai/att/1")
+    )
+    respx.post("https://api.devin.ai/v3/organizations/org_test/sessions").mock(
+        return_value=Response(200, json={"session_id": "s2", "url": "https://app.devin.ai/s2"})
+    )
+    res_att = runner.invoke(app, ["--token", "cog_t", "--org", "org_test", "attach", str(f), "run this", "--force"])
+    assert res_att.exit_code == 0
+    assert "s2" in res_att.stdout
+
+
+@respx.mock
+def test_attachments_cli_download_text_and_binary_and_secrets_and_partial_playbook_update(tmp_path):
+    respx.get("https://api.devin.ai/v3/organizations/org_test/attachments/uuid1/notes.txt").mock(
+        return_value=Response(200, text="hello attachment", headers={"Content-Type": "text/plain"})
+    )
+    txt_out = tmp_path / "notes.txt"
+    res_txt = runner.invoke(
+        app,
+        ["--token", "cog_t", "--org", "org_test", "attachments", "download", "uuid1", "notes.txt", "-o", str(txt_out)],
+    )
+    assert res_txt.exit_code == 0
+    assert txt_out.read_text() == "hello attachment"
+
+    respx.get("https://api.devin.ai/v3/organizations/org_test/attachments/uuid1/data.bin").mock(
+        return_value=Response(200, content=b"\x00\x01\x02", headers={"Content-Type": "application/octet-stream"})
+    )
+    bin_out = tmp_path / "data.bin"
+    res_bin = runner.invoke(
+        app,
+        ["--token", "cog_t", "--org", "org_test", "attachments", "download", "uuid1", "data.bin", "-o", str(bin_out)],
+    )
+    assert res_bin.exit_code == 0
+    assert bin_out.read_bytes() == b"\x00\x01\x02"
+
+    respx.get("https://api.devin.ai/v3/organizations/org_test/secrets").mock(
+        return_value=Response(200, json={"items": [{"secret_id": "sec_1", "key": "API_KEY"}]})
+    )
+    res_sec = runner.invoke(app, ["--token", "cog_t", "--org", "org_test", "secrets", "list"])
+    assert res_sec.exit_code == 0
+    assert "sec_1" in res_sec.stdout
+    assert "API_KEY" in res_sec.stdout
+
+    res_sec_top = runner.invoke(app, ["--token", "cog_t", "--org", "org_test", "list-secrets"])
+    assert res_sec_top.exit_code == 0
+    assert "sec_1" in res_sec_top.stdout
+    assert "API_KEY" in res_sec_top.stdout
+
+    r_get_pb = respx.get("https://api.devin.ai/v3/organizations/org_test/playbooks/pb_1").mock(
+        return_value=Response(200, json={"playbook_id": "pb_1", "title": "Orig Title", "body": "old body"})
+    )
+    r_put_pb = respx.put("https://api.devin.ai/v3/organizations/org_test/playbooks/pb_1").mock(
+        return_value=Response(200, json={"playbook_id": "pb_1", "title": "Orig Title", "body": "updated body"})
+    )
+    res_pb = runner.invoke(
+        app,
+        ["--token", "cog_t", "--org", "org_test", "update-playbook", "pb_1", "--body", "updated body"],
+    )
+    assert res_pb.exit_code == 0
+    assert r_get_pb.called
+    assert json.loads(r_put_pb.calls[0].request.content) == {"title": "Orig Title", "body": "updated body"}
+
+
+@respx.mock
+def test_v1_create_session_and_sessions_cost_v3_and_v1():
+    respx.post("https://api.devin.ai/v1/sessions").mock(
+        return_value=Response(200, json={"session_id": "v1_s1", "url": "https://app.devin.ai/v1_s1"})
+    )
+    res_v1_create = runner.invoke(
+        app,
+        ["--token", "apk_t", "--api-version", "v1", "sessions", "create", "hello v1", "--force"],
+    )
+    assert res_v1_create.exit_code == 0
+    assert "v1_s1" in res_v1_create.stdout
+
+    respx.get("https://api.devin.ai/v3/organizations/org_test/sessions/s1").mock(
+        return_value=Response(200, json={"session_id": "s1", "status": "exit", "acus_consumed": 1.25})
+    )
+    respx.get("https://api.devin.ai/v3/organizations/org_test/enterprise/consumption/daily").mock(
+        return_value=Response(200, json={"items": []})
+    )
+    res_cost_v3 = runner.invoke(
+        app,
+        ["--token", "cog_t", "--org", "org_test", "sessions", "cost", "s1"],
+    )
+    assert res_cost_v3.exit_code == 0
+    assert '"status": "exit"' in res_cost_v3.stdout
+
+    respx.get("https://api.devin.ai/v1/enterprise/consumption").mock(
+        return_value=Response(200, json={"total_acus": 42})
+    )
+    res_cost_v1 = runner.invoke(
+        app,
+        ["--token", "apk_t", "--api-version", "v1", "sessions", "cost"],
+    )
+    assert res_cost_v1.exit_code == 0
+    assert "42" in res_cost_v1.stdout
+
+
+@respx.mock
+def test_json_output_uncorrupted_for_long_urls_nested_commands_and_v3_items():
+    long_url = "https://app.devin.ai/sessions/" + ("a" * 120)
+    respx.post("https://api.devin.ai/v3/organizations/org_test/sessions").mock(
+        return_value=Response(200, json={"session_id": "s_long", "url": long_url, "title": "[tag] keep me"})
+    )
+    res_create = runner.invoke(
+        app,
+        ["--token", "cog_t", "--org", "org_test", "--json", "sessions", "create", "hi", "--force"],
+    )
+    assert res_create.exit_code == 0
+    parsed_create = json.loads(res_create.stdout)
+    assert parsed_create["url"] == long_url
+    assert parsed_create["title"] == "[tag] keep me"
+
+    res_top = runner.invoke(
+        app,
+        ["--token", "cog_t", "--org", "org_test", "--json", "create-session", "hi top", "--force"],
+    )
+    assert res_top.exit_code == 0
+    parsed_top = json.loads(res_top.stdout)
+    assert parsed_top["session_id"] == "s_long"
+
+    res_hist = runner.invoke(app, ["--json", "history"])
+    assert res_hist.exit_code == 0
+    assert json.loads(res_hist.stdout)["current_session_id"] == "s_long"
+
+    respx.get("https://api.devin.ai/v3/organizations/org_test/sessions/s_long/messages").mock(
+        return_value=Response(200, json={"items": [{"source": "devin", "message": "ok [done]"}]})
+    )
+    res_msgs = runner.invoke(
+        app,
+        ["--token", "cog_t", "--org", "org_test", "sessions", "messages", "s_long", "--json"],
+    )
+    assert res_msgs.exit_code == 0
+    assert json.loads(res_msgs.stdout) == [{"source": "devin", "message": "ok [done]"}]
+
+    respx.get("https://api.devin.ai/v3/organizations/org_test/knowledge/notes").mock(
+        return_value=Response(200, json={"items": [{"note_id": "note_1", "name": "Deploy Guide"}]})
+    )
+    res_kn = runner.invoke(app, ["--token", "cog_t", "--org", "org_test", "knowledge", "list"])
+    assert res_kn.exit_code == 0
+    assert "note_1" in res_kn.stdout
+    assert "Deploy Guide" in res_kn.stdout
+
+
+@respx.mock
+def test_clean_sweep_v1_knowledge_path_encoding_baseurl_and_guards(tmp_path):
+    from devin_cli.api.client import APIError, _normalize_versioned_base_url
+    from devin_cli.api.v1 import knowledge as v1_knowledge
+
+    assert _normalize_versioned_base_url("https://api.cigna.devinenterprise.com/v3beta1", "v3") == (
+        "https://api.cigna.devinenterprise.com/v3"
+    )
+
+    config.runtime.api_version = "v1"
+    config.runtime.base_url = "https://api.devin.ai/v1"
+    config.runtime.api_token = "apk_t"
+    respx.get("https://api.devin.ai/v1/knowledge").mock(
+        return_value=Response(200, json={"knowledge": [{"id": "kn_1", "name": "Found Note"}], "folders": []})
+    )
+    assert v1_knowledge.get_knowledge("kn_1")["name"] == "Found Note"
+    with pytest.raises(APIError):
+        v1_knowledge.get_knowledge("kn_missing")
+
+    res_v1_cycles = runner.invoke(app, ["--token", "apk_t", "--api-version", "v1", "consumption", "cycles"])
+    assert res_v1_cycles.exit_code == 1
+    assert "only supported in v3 API" in res_v1_cycles.stdout
+
+    res_bad_ver = runner.invoke(
+        app, ["configure", "--token", "cog_t", "--api-version", "v2", "--yes"]
+    )
+    assert res_bad_ver.exit_code == 1
+    assert "Invalid API version" in res_bad_ver.stdout
+
+    config.runtime.api_version = "v3"
+    config.runtime.base_url = "https://api.devin.ai/v3"
+    config.runtime.api_token = "cog_t"
+    config.runtime.org_id = "org_test"
+
+    r_tag = respx.delete("https://api.devin.ai/v3/enterprise/organizations/org_test/tags/bug%20%231").mock(
+        return_value=Response(200, json={"ok": True})
+    )
+    r_skill = respx.get("https://api.devin.ai/v3beta1/organizations/org_test/managed-plugins/bundles/b1/skills/my%20skill").mock(
+        return_value=Response(200, json={"name": "my skill"})
+    )
+    r_idp = respx.get("https://api.devin.ai/v3/enterprise/members/idp-groups/Eng%2FOps").mock(
+        return_value=Response(200, json={"name": "Eng/Ops"})
+    )
+    r_branch = respx.delete("https://api.devin.ai/v3/organizations/org_test/repositories/o/r/indexing/branches/feat%2Fx").mock(
+        return_value=Response(200, json={"ok": True})
+    )
+
+    tags.remove_org_tag("bug #1")
+    managed_plugins.get_bundle_skill("b1", "my skill")
+    idp_groups.get_idp_group("Eng/Ops")
+    repositories.remove_branch_from_indexing("o/r", "feat/x")
+    assert r_tag.called and r_skill.called and r_idp.called and r_branch.called
+
+    res_ver = runner.invoke(app, ["--json", "--version"])
+    assert res_ver.exit_code == 0
+    assert "version" in json.loads(res_ver.stdout)

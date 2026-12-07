@@ -1,4 +1,5 @@
 from typing import List, Optional
+from urllib.parse import quote
 from devin_cli.api.client import client, require_org_id
 
 
@@ -28,7 +29,7 @@ def clear_org_tags(org_id: Optional[str] = None):
 
 def remove_org_tag(tag: str, org_id: Optional[str] = None):
     """Remove a single tag from allowed tags for an organization."""
-    return client.delete(f"{_org_tags_base(org_id)}/{tag}")
+    return client.delete(f"{_org_tags_base(org_id)}/{quote(tag, safe='')}")
 
 
 def get_default_tag(org_id: Optional[str] = None):

@@ -176,7 +176,7 @@ export DEVIN_CONFIG_FILE=/tmp/devin-ci.json
 | `watch` | `--interval` | Live-watch with exponential backoff |
 | `wait` | `--until`, `--timeout`, `--interval` | Block until session completes or terminates |
 | `message` | `[text]`, `--file` | Send message or file to session |
-| `messages` | `[session_id]` | Full conversation history |
+| `messages` | `[session_id]`, `--after`, `--all`, `--json` | Full conversation history |
 | `sleep` | `[session_id]` | Put an active session to sleep (v3) |
 | `archive` | `[session_id]` | Archive a session (v3) |
 | `unarchive` | `[session_id]` | Unarchive a session (v3) |
@@ -299,7 +299,7 @@ devin sessions create \
 | `devin ai-gateway` | `metrics` \| `models` | Query AI Gateway metrics and model prices (`v3beta1`) |
 | `devin org-settings` | `get-default-platform` \| `set-default-platform` | Manage organization default platform (`v3beta1`) |
 
-### Knowledge (`devin knowledge <cmd>`)
+### Knowledge (`devin knowledge <cmd>`) — *(v3 active; Skills-migrated accounts may not use Knowledge)*
 
 | Command | Description |
 | :--- | :--- |
