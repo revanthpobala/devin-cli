@@ -152,14 +152,14 @@ export DEVIN_CONFIG_FILE=/tmp/devin-ci.json
 | `devin list-sessions` | List recent sessions |
 | `devin upload <file>` | Upload a file to Devin |
 | `devin attach <file> "<prompt>"` | Upload file + start session with it |
-| `devin list-knowledge` | List knowledge notes |
+| `devin list-knowledge` | List knowledge notes *(v3 active; accounts migrated to Skills may not use Knowledge)* |
 | `devin update-knowledge <id>` | Update a knowledge entry |
 | `devin update-tags` | Update tags on a session |
 | `devin history` | Show locally cached session ID |
 | `devin messages` | Show conversation history |
 | `devin get-session` | Show session details + structured output |
-| `devin update-playbook <id>` | Update a playbook |
-| `devin delete-playbook <id>` | Delete a playbook |
+| `devin update-playbook <id>` | Update a playbook *(deprecated -> `devin plugins`)* |
+| `devin delete-playbook <id>` | Delete a playbook *(deprecated -> `devin plugins`)* |
 | `devin list-secrets` | List organization secrets |
 | `devin delete-secret <id>` | Delete a secret |
 | `devin chain` | Sequential playbook orchestration |

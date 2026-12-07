@@ -1866,6 +1866,7 @@ def attach_cmd(
     title: Optional[str] = typer.Option(None, "--title", "-t"),
     wait: bool = typer.Option(False, "--wait", "-w"),
     interval: int = typer.Option(5, "--interval"),
+    force: bool = typer.Option(False, "--force"),
 ):
     """Upload a context file and start a session using it."""
     with console.status("[bold green]Uploading file...[/bold green]"):
@@ -1904,8 +1905,6 @@ def history_cmd():
         console.print("No current local session.")
     return {"current_session_id": sid}
 
-    return {"current_session_id": sid}
-
 @app.command("messages")
 @handle_api_error
 def messages_cmd(
@@ -1914,7 +1913,7 @@ def messages_cmd(
     """Show conversation history for a session."""
     sid = session_id or get_current_session_id()
     resp = sessions.get_session_messages(sid)
-    msgs = resp.get("messages", [])
+    msgs = resp.get("items", resp.get("messages", []))
     console.print(f"[bold]Conversation for Session {sid}[/bold]")
     console.print("─" * 40)
     for m in msgs:
@@ -1932,8 +1931,9 @@ def get_session_top_cmd(
     """Get details for a session."""
     sid = session_id or get_current_session_id()
     resp = sessions.get_session(sid)
+    st_val, _ = _extract_session_status(resp)
     console.print(Panel(
-        f"[bold]Status:[/bold] {resp.get('status_enum')}\n"
+        f"[bold]Status:[/bold] {st_val}\n"
         f"[bold]URL:[/bold] {resp.get('url')}\n"
         f"Created: {resp.get('created_at')}",
         title=f"Session {sid}"
